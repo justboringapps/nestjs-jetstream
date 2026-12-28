@@ -914,6 +914,100 @@ describe(StreamProvider, () => {
     });
   });
 
+  describe('recoverStream', () => {
+    const recover = async (kind = StreamKind.Event): Promise<void> => {
+      sut = makeSut();
+      await sut.recoverStream(await connection.getJetStreamManager(), kind);
+    };
+
+    it('should put back a missing stream with its configured settings', async () => {
+      options.events = { stream: { storage: StorageType.Memory } };
+      mockJsm.streams.info.mockRejectedValue(streamNotFound());
+
+      await recover();
+
+      expect(mockJsm.streams.add).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: `${internalName(options.name)}_ev-stream`,
+          retention: RetentionPolicy.Workqueue,
+          storage: StorageType.Memory,
+        }),
+      );
+    });
+
+    it('should leave a stream that exists as it is, whatever its settings', async () => {
+      mockStreamInfo(createMock<StreamInfo>({ config: { max_age: 1 } }));
+
+      await recover();
+
+      expect(mockJsm.streams.add).not.toHaveBeenCalled();
+      expect(mockJsm.streams.update).not.toHaveBeenCalled();
+    });
+
+    it('should put back the dead-letter stream too', async () => {
+      options.dlq = {};
+      mockJsm.streams.info.mockRejectedValue(streamNotFound());
+
+      await recover();
+
+      expect(mockJsm.streams.add.mock.calls.map(([config]) => config.name)).toEqual([
+        `${internalName(options.name)}_ev-stream`,
+        `${internalName(options.name)}_dlq-stream`,
+      ]);
+    });
+
+    it('should never create a Manual stream', async () => {
+      options.provisioning = { management: ManagementMode.Manual };
+      options.dlq = {};
+      mockJsm.streams.info.mockRejectedValue(streamNotFound());
+
+      await recover();
+
+      expect(mockJsm.streams.add).not.toHaveBeenCalled();
+    });
+
+    it('should use the stream another pod created first', async () => {
+      const inUse = new JetStreamApiError({ err_code: 10058, code: 400, description: 'in use' });
+
+      mockJsm.streams.add.mockRejectedValue(inUse);
+      mockJsm.streams.info
+        .mockRejectedValueOnce(streamNotFound())
+        .mockRejectedValueOnce(streamNotFound())
+        .mockResolvedValue(createMock<StreamInfo>());
+
+      await expect(recover()).resolves.toBeUndefined();
+    });
+
+    it('should report why the server refused to create it', async () => {
+      const refused = new JetStreamApiError({ err_code: 10047, code: 500, description: 'no room' });
+
+      mockJsm.streams.info.mockRejectedValue(streamNotFound());
+      mockJsm.streams.add.mockRejectedValue(refused);
+
+      await expect(recover()).rejects.toThrow(/no room/);
+    });
+
+    it('should wait while a migration has the stream deleted', async () => {
+      mockJsm.streams.info.mockImplementation(async (name: string) => {
+        if (name.endsWith('__migration_backup')) return createMock<StreamInfo>();
+
+        throw streamNotFound();
+      });
+
+      await expect(recover()).rejects.toThrow(
+        expect.objectContaining({ reason: MigrationErrorReason.InProgress }),
+      );
+      expect(mockJsm.streams.add).not.toHaveBeenCalled();
+    });
+
+    it('should pass on an error that says nothing about the stream', async () => {
+      mockJsm.streams.info.mockRejectedValue(new Error('timeout'));
+
+      await expect(recover()).rejects.toThrow('timeout');
+      expect(mockJsm.streams.add).not.toHaveBeenCalled();
+    });
+  });
+
   describe('custom naming', () => {
     it('should create the event stream under the custom name and prefix subjects', async () => {
       options.events = {

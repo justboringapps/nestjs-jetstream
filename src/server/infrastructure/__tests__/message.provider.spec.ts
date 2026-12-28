@@ -568,6 +568,26 @@ describe(MessageProvider, () => {
       });
     });
 
+    describe('when the client finds the consumer or its stream gone', () => {
+      it.each(['stream_not_found', 'consumer_not_found'])(
+        'should stop the consumer messages iterator on %s',
+        async (type) => {
+          const messages = createMockMessages([], [{ type, count: 1 }]);
+          const js = { consumers: { get: vi.fn().mockResolvedValue(makeConsumer(messages)) } };
+
+          connection.getJetStreamClient.mockReturnValue(js as never);
+
+          sut.start(new Map([[StreamKind.Event, createMock<ConsumerInfo>()]]));
+
+          await vi.waitFor(() => {
+            expect(messages.stop).toHaveBeenCalled();
+          });
+
+          sut.destroy();
+        },
+      );
+    });
+
     describe('when only 1 heartbeat is missed', () => {
       it('should not stop the consumer messages iterator', async () => {
         // Given: consumer with status that emits HeartbeatsMissed with data = 1
@@ -796,6 +816,29 @@ describe(MessageProvider, () => {
         );
 
         sutWithRecovery.destroy();
+      });
+    });
+
+    describe('when the stream is gone', () => {
+      it('should recover a durable consumer', async () => {
+        const recovered = createMock<ConsumerInfo>({ name: 'c', stream_name: 's' });
+        const consumerRecoveryFn = vi.fn().mockResolvedValue(recovered);
+        const get = vi
+          .fn()
+          .mockRejectedValueOnce(new Error('stream not found'))
+          .mockResolvedValue(makeConsumer(createMockMessages()));
+
+        connection.getJetStreamClient.mockReturnValue({ consumers: { get } } as never);
+        sut = new MessageProvider(connection, eventBus, new Map(), consumerRecoveryFn);
+
+        sut.start(new Map([[StreamKind.Event, recovered]]));
+        await vi.waitFor(() => {
+          expect(get).toHaveBeenCalledTimes(2);
+        });
+
+        expect(consumerRecoveryFn).toHaveBeenCalledExactlyOnceWith(StreamKind.Event, recovered);
+
+        sut.destroy();
       });
     });
 
