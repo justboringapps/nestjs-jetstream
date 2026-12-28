@@ -42,6 +42,7 @@ export type {
   OrderedEventOverrides,
   ProvisioningOptions,
   RpcConfig,
+  RpcServiceOptions,
   StreamConfigOverrides,
   StreamConsumerOverrides,
   TargetSubjectPrefixes,

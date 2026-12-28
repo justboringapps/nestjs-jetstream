@@ -73,6 +73,24 @@ export interface AckExtensionOptions {
  */
 export type AckExtensionConfig = boolean | number | AckExtensionOptions;
 
+/** How an application presents itself through the NATS services framework. */
+export interface RpcServiceOptions {
+  /** Semantic version of the service, such as `1.4.0`. The framework requires one. */
+  version: string;
+
+  /**
+   * Name the service is discovered under: letters, digits, `-` and `_`.
+   * @default the `name` from `forRoot()`
+   */
+  name?: string;
+
+  /** Human-readable summary, shown by discovery tools. */
+  description?: string;
+
+  /** Free-form labels, shown by discovery tools. */
+  metadata?: Record<string, string>;
+}
+
 /**
  * RPC transport configuration.
  *
@@ -80,7 +98,7 @@ export type AckExtensionConfig = boolean | number | AckExtensionOptions;
  * - `'core'`: NATS native request/reply. Lowest latency.
  * - `'jetstream'`: Commands persisted in JetStream. Responses via Core NATS inbox.
  *
- * When `mode` is `'core'`, only `timeout` is available.
+ * When `mode` is `'core'`, `timeout` and `service` are available.
  * When `mode` is `'jetstream'`, additional stream/consumer overrides are exposed.
  */
 export type RpcConfig =
@@ -88,6 +106,14 @@ export type RpcConfig =
       mode: 'core';
       /** Request timeout in ms. Default: 30_000. */
       timeout?: number;
+      /**
+       * Serve `@MessagePattern` handlers as a NATS service, so the `nats` CLI and
+       * other NATS tools can discover, ping and read statistics from it. Subjects
+       * and replies stay the same, so clients need no change.
+       *
+       * @see https://docs.nats.io/using-nats/developer/services
+       */
+      service?: RpcServiceOptions;
     }
   | ({
       mode: 'jetstream';

@@ -355,6 +355,40 @@ describe('normalizeOptions', () => {
     },
   );
 
+  it.each([
+    [{ version: '1.0' }, /version must be a semantic version/],
+    [{ version: 'latest' }, /version must be a semantic version/],
+    [{ version: '1.0.0', name: 'orders api' }, /got "orders api"/],
+    [{ version: '1.0.0', name: 'orders.api' }, /got "orders\.api"/],
+  ])('should reject the RPC service %j', (service, message) => {
+    // Given
+    const options: JetstreamModuleOptions = {
+      name: 'orders',
+      servers: ['nats://localhost:4222'],
+      rpc: { mode: 'core', service },
+    };
+
+    // When normalized, Then it fails before connecting
+    expect(() => normalizeOptions(options)).toThrow(
+      expect.objectContaining({
+        reason: ConfigErrorReason.InvalidRpcService,
+        message: expect.stringMatching(message),
+      }),
+    );
+  });
+
+  it('should accept a valid RPC service', () => {
+    // Given
+    const options: JetstreamModuleOptions = {
+      name: 'orders',
+      servers: ['nats://localhost:4222'],
+      rpc: { mode: 'core', service: { version: '1.4.0-rc.1+build.5' } },
+    };
+
+    // When normalized, Then it passes
+    expect(() => normalizeOptions(options)).not.toThrow();
+  });
+
   it('should accept valid timeouts', () => {
     // Given
     const options: JetstreamModuleOptions = {
