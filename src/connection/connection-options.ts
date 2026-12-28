@@ -121,6 +121,12 @@ const assertValidConcurrency = (connections: readonly ResolvedConnectionOptions[
       broadcast: connection.broadcast,
       schedule: connection.schedule,
       rpc: connection.rpc,
+      ...Object.fromEntries(
+        Object.entries(connection.events?.queues ?? {}).map(([queue, own]) => [
+          `events.queues.${queue}`,
+          own,
+        ]),
+      ),
     })) {
       const concurrency = block && 'concurrency' in block ? block.concurrency : undefined;
 

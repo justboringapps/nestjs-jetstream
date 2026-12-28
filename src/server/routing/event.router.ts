@@ -8,6 +8,7 @@ import { ConnectionProvider } from '../../connection';
 import { EventBus } from '../../hooks';
 import { StreamKind } from '../../interfaces';
 import type {
+  ConsumerKey,
   RetryConfig,
   AckExtensionConfig,
   Codec,
@@ -34,6 +35,7 @@ import {
   type AckExtension,
 } from '../../utils';
 import { MessageProvider } from '../infrastructure';
+import { kindOf, queueOf } from '../infrastructure/consumer-key';
 import { NameResolver } from '../infrastructure/name-resolver';
 import { ConcurrencyGate } from './concurrency-gate';
 import { DeadLetterAdvisoryListener } from './dead-letter-advisory';
@@ -41,6 +43,7 @@ import { DeadLetterCapture } from './dead-letter-capture';
 import { createOrderedPipeline, createWorkqueuePipeline } from './event-pipeline';
 import { FinalDeliveries } from './final-deliveries';
 import { InFlightTracker } from './in-flight-tracker';
+import { maxDeliverOf, setMaxDeliver } from './max-deliver';
 import { PatternRegistry } from './pattern-registry';
 import { OrphanOutcome } from './routing.types';
 import type {
@@ -104,7 +107,7 @@ export class EventRouter {
   private maxDeliverByStream = new Map<string, number>();
   /** Live gates, and disposed ones until their parked final deliveries started. */
   private readonly gates = new Set<ConcurrencyGate>();
-  private readonly ackExtensions = new Map<StreamKind, ResolvedAckExtension>();
+  private readonly ackExtensions = new Map<ConsumerKey, ResolvedAckExtension>();
   private readonly startedAt = Date.now();
 
   public constructor(
@@ -114,7 +117,7 @@ export class EventRouter {
     private readonly eventBus: EventBus,
     private readonly deadLetterConfig?: DeadLetterConfig | undefined,
     private readonly processingConfig?: EventProcessingConfig | undefined,
-    private readonly ackWaitMap?: Map<StreamKind, number> | undefined,
+    private readonly ackWaitMap?: Map<ConsumerKey, number> | undefined,
     connection?: ConnectionProvider,
     options?: JetstreamModuleOptions,
     private readonly names?: NameResolver | undefined,
@@ -170,24 +173,17 @@ export class EventRouter {
   }
 
   /** Take the max_deliver of a consumer that was recreated, possibly with another config. */
-  public refreshMaxDeliver(info: ConsumerInfo): void {
-    const maxDeliver = info.config.max_deliver;
+  public refreshMaxDeliver(info: ConsumerInfo, key: ConsumerKey = StreamKind.Event): void {
     const thresholds = [this.maxDeliverByStream, this.deadLetterConfig?.maxDeliverByStream];
 
     for (const map of new Set(thresholds)) {
-      if (map === undefined) continue;
-
-      if (maxDeliver !== undefined && maxDeliver > 0) {
-        map.set(info.stream_name, maxDeliver);
-      } else {
-        map.delete(info.stream_name);
-      }
+      if (map !== undefined) setMaxDeliver(map, key, info);
     }
   }
 
   /** True when this delivery is the consumer's last attempt for the message. */
   public isFinalDelivery(msg: JsMsg): boolean {
-    const maxDeliver = this.maxDeliverByStream.get(msg.info.stream);
+    const maxDeliver = maxDeliverOf(this.maxDeliverByStream, msg);
 
     return maxDeliver !== undefined && maxDeliver > 0 && msg.info.deliveryCount >= maxDeliver;
   }
@@ -198,6 +194,11 @@ export class EventRouter {
     if (this.subscriptions.length > 0) this.destroy();
 
     this.subscribeToStream(this.messageProvider.events$, StreamKind.Event);
+
+    for (const key of this.patternRegistry.getEventConsumers()) {
+      if (queueOf(key) !== null) this.subscribeToStream(this.messageProvider.queue$(key), key);
+    }
+
     this.subscribeToStream(this.messageProvider.broadcasts$, StreamKind.Broadcast);
 
     if (this.patternRegistry.hasOrderedHandlers()) {
@@ -213,14 +214,15 @@ export class EventRouter {
    * Capture messages whose deliveries ran out while no handler settled them,
    * which the per-delivery dead-letter check cannot see.
    */
-  public async watchDeadLetters(consumers: ReadonlyMap<StreamKind, ConsumerInfo>): Promise<void> {
+  public async watchDeadLetters(consumers: ReadonlyMap<ConsumerKey, ConsumerInfo>): Promise<void> {
     if (!this.advisories) return;
 
     const targets: DeadLetterWatchTarget[] = [];
 
     for (const [kind, info] of consumers) {
       // Without a delivery limit the server never gives up on a message.
-      if (!ADVISORY_WATCHED_KINDS.has(kind) || (info.config.max_deliver ?? 0) <= 0) continue;
+      if (!ADVISORY_WATCHED_KINDS.has(kindOf(kind)) || (info.config.max_deliver ?? 0) <= 0)
+        continue;
 
       targets.push({ stream: info.stream_name, consumer: info.name });
     }
@@ -257,10 +259,11 @@ export class EventRouter {
   }
 
   /** Assemble the pipeline and concurrency gate for one stream and subscribe. */
-  private subscribeToStream(stream$: Observable<JsMsg>, kind: StreamKind): void {
+  private subscribeToStream(stream$: Observable<JsMsg>, key: ConsumerKey): void {
+    const kind = kindOf(key);
     const isOrdered = kind === StreamKind.Ordered;
     const ackExtensionFor = (): AckExtension | null =>
-      isOrdered ? null : this.ackExtensionFor(kind);
+      isOrdered ? null : this.ackExtensionFor(key);
 
     const ackExtension = ackExtensionFor();
 
@@ -278,7 +281,7 @@ export class EventRouter {
       get ackExtension(): AckExtension | null {
         return ackExtensionFor();
       },
-      retryDelays: resolveRetryDelays(this.getRetryConfig(kind)),
+      retryDelays: resolveRetryDelays(this.getRetryConfig(key)),
       capture: this.capture,
       orphans: kind === StreamKind.Schedule ? this.orphanPolicy() : null,
     };
@@ -296,14 +299,14 @@ export class EventRouter {
       return pending;
     };
 
-    const maxActive = isOrdered ? 1 : (this.getConcurrency(kind) ?? Number.POSITIVE_INFINITY);
+    const maxActive = isOrdered ? 1 : (this.getConcurrency(key) ?? Number.POSITIVE_INFINITY);
     // Ordered consumers acknowledge nothing, so a parked message has no deadline.
     const parkTimer: ParkTimerFn | null = isOrdered
       ? null
       : (msg): (() => void) | null =>
           startAckExtensionTimer(
             msg,
-            resolveParkExtension(ackExtensionFor(), this.ackWaitMap?.get(kind)),
+            resolveParkExtension(ackExtensionFor(), this.ackWaitMap?.get(key)),
           );
 
     const gate = new ConcurrencyGate({
@@ -311,7 +314,7 @@ export class EventRouter {
       route,
       parkTimer,
       logger: this.logger,
-      label: kind,
+      label: key,
       stallLimitMs: isOrdered ? Number.POSITIVE_INFINITY : runLimit,
       // Ordered consumers never redeliver, so no delivery of theirs is final.
       isFinalDelivery: isOrdered
@@ -327,7 +330,7 @@ export class EventRouter {
         gate.push(msg);
       },
       error: (err: unknown): void => {
-        this.logger.error(`Stream error in ${kind} router`, err);
+        this.logger.error(`Stream error in ${key} router`, err);
       },
     });
 
@@ -372,19 +375,19 @@ export class EventRouter {
     };
   }
 
-  private getRetryConfig(kind: StreamKind): RetryConfig | undefined {
+  private getRetryConfig(kind: ConsumerKey): RetryConfig | undefined {
     // Ordered consumers never redeliver, so a curve would have nothing to pace.
     if (kind === StreamKind.Ordered) return false;
 
     return this.kindConfig(kind)?.retry;
   }
 
-  private getConcurrency(kind: StreamKind): number | undefined {
+  private getConcurrency(kind: ConsumerKey): number | undefined {
     return this.kindConfig(kind)?.concurrency;
   }
 
   /** Resolved again only when the consumer's ack_wait changed since the last call. */
-  private ackExtensionFor(kind: StreamKind): AckExtension | null {
+  private ackExtensionFor(kind: ConsumerKey): AckExtension | null {
     const ackWait = this.ackWaitMap?.get(kind);
     const cached = this.ackExtensions.get(kind);
 
@@ -397,11 +400,18 @@ export class EventRouter {
     return extension;
   }
 
-  private getAckExtensionConfig(kind: StreamKind): AckExtensionConfig | undefined {
+  private getAckExtensionConfig(kind: ConsumerKey): AckExtensionConfig | undefined {
     return this.kindConfig(kind)?.ackExtension;
   }
 
-  private kindConfig(kind: StreamKind): KindProcessingConfig | undefined {
+  private kindConfig(key: ConsumerKey): KindProcessingConfig | undefined {
+    const queue = queueOf(key);
+
+    if (queue !== null)
+      return this.processingConfig?.queues?.[queue] ?? this.processingConfig?.events;
+
+    const kind = kindOf(key);
+
     if (kind === StreamKind.Event) return this.processingConfig?.events;
     if (kind === StreamKind.Broadcast) return this.processingConfig?.broadcast;
     if (kind === StreamKind.Schedule) return this.processingConfig?.schedule;

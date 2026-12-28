@@ -4,6 +4,7 @@ import { MessageHandler } from '@nestjs/microservices';
 import { ConfigErrorReason, JetstreamConfigError } from '../../errors';
 import { MessageKind, StreamKind } from '../../interfaces';
 import type {
+  ConsumerKey,
   DeclaredSchedule,
   JetstreamModuleOptions,
   PatternsByKind,
@@ -19,8 +20,12 @@ import {
   ScheduleErrorReason,
   validateScheduleSpec,
 } from '../../schedule';
+import { eventQueueKey, queueOf } from '../infrastructure/consumer-key';
 import { NameResolver } from '../infrastructure/name-resolver';
 import { coversOrEquals, subjectsOverlap } from '../infrastructure/subject-utils';
+
+/** What a durable consumer name can hold; a dot would split it across subject tokens. */
+const QUEUE_NAME = /^[\w-]+$/u;
 
 /** Maps StreamKind to a human-readable label for logging. */
 const HANDLER_LABELS: Record<StreamKind, string> = {
@@ -113,6 +118,7 @@ export class PatternRegistry {
         : undefined;
 
       const kind = resolveHandlerKind(isScheduled, isBroadcast, isOrdered, isEvent);
+      const queue = this.declaredQueue(pattern, extras, kind);
 
       const fullSubject = this.names.subject(kind, pattern);
       const wildcard = this.validatePattern(pattern, fullSubject, kind);
@@ -125,6 +131,7 @@ export class PatternRegistry {
         isOrdered,
         isScheduled,
         ...(declared ? { schedule: declared } : {}),
+        queue,
         meta,
       };
 
@@ -134,6 +141,7 @@ export class PatternRegistry {
       this.logger.debug(`Registered ${HANDLER_LABELS[kind]}: ${pattern} -> ${fullSubject}`);
     }
 
+    this.assertQueuesApart();
     this.cachedPatterns = this.buildPatternsByKind();
     this._hasEvents = this.cachedPatterns.events.length > 0;
     this._hasCommands = this.cachedPatterns.commands.length > 0;
@@ -241,6 +249,26 @@ export class PatternRegistry {
   /** Get registered event patterns as raw user-declared patterns. */
   public getEventPatterns(): string[] {
     return this.getPatternsByKind().events;
+  }
+
+  /** The durable consumers event handlers need, the shared one first. */
+  public getEventConsumers(): ConsumerKey[] {
+    const queues = new Set(this.eventEntries().map(({ queue }) => queue));
+    const named = [...queues].filter((queue) => queue !== undefined);
+
+    return [
+      ...(queues.has(undefined) ? [StreamKind.Event] : []),
+      ...named.toSorted().map((queue) => eventQueueKey(queue)),
+    ];
+  }
+
+  /** Fully-qualified subjects of the handlers one event consumer serves. */
+  public getEventSubjects(key: ConsumerKey): string[] {
+    const wanted = queueOf(key) ?? undefined;
+
+    return this.eventEntries()
+      .filter(({ queue }) => queue === wanted)
+      .map(({ pattern }) => this.names.subject(StreamKind.Event, pattern));
   }
 
   /** Get registered command patterns as raw user-declared patterns. */
@@ -351,6 +379,69 @@ export class PatternRegistry {
     if (entry.isEvent) return StreamKind.Event;
 
     return StreamKind.Command;
+  }
+
+  private eventEntries(): RegisteredHandler[] {
+    return [...this.registry.values()].filter(
+      (entry) => this.resolveStreamKind(entry) === StreamKind.Event,
+    );
+  }
+
+  /** Validate a handler's queue extra; only workqueue events have a consumer to split. */
+  private declaredQueue(
+    pattern: string,
+    extras: Record<string, unknown> | undefined,
+    kind: StreamKind,
+  ): string | undefined {
+    const queue = extras?.queue;
+
+    if (queue === undefined) return undefined;
+
+    if (kind !== StreamKind.Event) {
+      throw new JetstreamConfigError(
+        ConfigErrorReason.ConflictingHandlerKinds,
+        `Handler "${pattern}" has a queue; queues belong on workqueue @EventPattern handlers only, ` +
+          'not on broadcast, ordered, scheduled or @MessagePattern ones.',
+      );
+    }
+
+    if (typeof queue !== 'string' || !QUEUE_NAME.test(queue)) {
+      throw new JetstreamConfigError(
+        ConfigErrorReason.InvalidQueueName,
+        `Handler "${pattern}" has queue ${JSON.stringify(queue)}; a queue name may only hold letters, digits, - and _.`,
+      );
+    }
+
+    return queue;
+  }
+
+  /** Two consumers of a workqueue stream cannot share a subject: the server refuses the second. */
+  private assertQueuesApart(): void {
+    const entries = this.eventEntries();
+
+    for (const [index, left] of entries.entries()) {
+      const right = entries
+        .slice(index + 1)
+        .find(
+          (other) => other.queue !== left.queue && subjectsOverlap(left.pattern, other.pattern),
+        );
+
+      if (right) {
+        throw new JetstreamConfigError(
+          ConfigErrorReason.AmbiguousHandlerPattern,
+          `Handlers "${left.pattern}" and "${right.pattern}" share subjects but consume from different queues ` +
+            `("${left.queue ?? 'default'}" and "${right.queue ?? 'default'}"). Put both in the same queue.`,
+        );
+      }
+    }
+
+    const unused = Object.keys(this.options.events?.queues ?? {}).filter(
+      (queue) => !entries.some((entry) => entry.queue === queue),
+    );
+
+    if (unused.length > 0 && entries.length > 0) {
+      this.logger.warn(`Event queues configured but used by no handler: ${unused.join(', ')}`);
+    }
   }
 
   /** Validate a handler's schedule extra and return the schedule it declares, if any. */

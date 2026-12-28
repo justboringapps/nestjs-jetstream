@@ -65,7 +65,7 @@ describe('createConnectionScope', () => {
     expect(result).toBe(recovered);
     expect(recover).toHaveBeenCalledWith(expect.anything(), StreamKind.Event, lastKnown);
     expect(sut.ackWaitMap.get(StreamKind.Event)).toBe(recovered.config.ack_wait);
-    expect(refreshMaxDeliver).toHaveBeenCalledWith(recovered);
+    expect(refreshMaxDeliver).toHaveBeenCalledWith(recovered, StreamKind.Event);
   });
 
   it('should build a fully populated scope for a consumer connection', () => {

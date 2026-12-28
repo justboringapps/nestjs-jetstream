@@ -39,6 +39,8 @@ export enum ConfigErrorReason {
   InvalidTimeout = 'invalid-timeout',
   /** `rpc.service` has a name or version the NATS services framework refuses. */
   InvalidRpcService = 'invalid-rpc-service',
+  /** An event queue name has characters a consumer name cannot hold. */
+  InvalidQueueName = 'invalid-queue-name',
 }
 
 /** Why the NATS connection was unavailable. */

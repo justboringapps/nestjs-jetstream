@@ -125,7 +125,12 @@ export class JetstreamHealthIndicator {
     const consumers: Record<string, JetstreamConsumerHealth> = {};
 
     for (const flow of scope.messages.getFlowStates()) {
-      consumers[STREAM_KIND_LABEL[flow.kind]] = this.describeFlow(flow, now);
+      const label = STREAM_KIND_LABEL[flow.kind];
+
+      consumers[flow.queue === undefined ? label : `${label}:${flow.queue}`] = this.describeFlow(
+        flow,
+        now,
+      );
     }
 
     return {

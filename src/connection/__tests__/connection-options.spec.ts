@@ -315,6 +315,23 @@ describe('normalizeOptions', () => {
     },
   );
 
+  it('should reject an invalid concurrency set on an event queue', () => {
+    // Given
+    const options: JetstreamModuleOptions = {
+      name: 'orders',
+      servers: ['nats://localhost:4222'],
+      events: { queues: { sms: { concurrency: 0 } } },
+    };
+
+    // When normalized, Then the error names the queue
+    expect(() => normalizeOptions(options)).toThrow(
+      expect.objectContaining({
+        reason: ConfigErrorReason.InvalidConcurrency,
+        message: expect.stringMatching(/events\.queues\.sms\.concurrency/),
+      }),
+    );
+  });
+
   it.each([0, -1, Number.NaN, 30 * 86_400_000])(
     'should reject rpc.timeout %s, which no timer can wait for',
     (timeout) => {

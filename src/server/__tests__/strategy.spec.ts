@@ -42,6 +42,7 @@ describe(JetstreamStrategy, () => {
     connection = createMock<ConnectionProvider>();
     patternRegistry = createMock<PatternRegistry>({
       hasEventHandlers: vi.fn().mockReturnValue(false),
+      getEventConsumers: vi.fn().mockReturnValue([StreamKind.Event]),
       hasOrderedHandlers: vi.fn().mockReturnValue(false),
       hasScheduleHandlers: vi.fn().mockReturnValue(false),
       hasBroadcastHandlers: vi.fn().mockReturnValue(false),

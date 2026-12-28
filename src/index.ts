@@ -35,6 +35,8 @@ export type {
   ScheduleRecordOptions,
   StreamConfigOverrides,
   StreamConsumerOverrides,
+  EventQueueOptions,
+  EventStreamOverrides,
   TargetSubjectPrefixes,
   TransportHooks,
 } from './interfaces';
