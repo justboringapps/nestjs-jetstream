@@ -73,6 +73,31 @@ Core mode uses NATS request/reply directly, with nothing persisted. It applies w
 
 If no server instance is subscribed, the request fails at once with a NATS `no responders` error instead of waiting out the timeout.
 
+### Discovery and statistics
+
+Set `rpc.service` to serve the handlers through the [NATS services framework](https://docs.nats.io/nats-concepts/service_infrastructure). Each `@MessagePattern` becomes an endpoint that NATS tools can list, ping and read statistics from:
+
+```typescript
+JetstreamModule.forRoot({
+  name: 'orders',
+  servers: ['nats://localhost:4222'],
+  rpc: { mode: 'core', service: { version: '1.4.0', description: 'Order queries' } },
+});
+```
+
+```bash
+nats service list
+nats service info orders
+nats service stats orders
+```
+
+Subjects, payloads and the queue group stay the same, so clients need no change and replicas with and without `service` share requests during a rollout.
+
+- **Endpoint names** come from the pattern, with characters NATS refuses replaced: `get.order` is `get-order`, `order.*` is `order-any`, `reports.>` is `reports-all`. The original pattern is in the endpoint's metadata.
+- **Errors** also carry the standard `Nats-Service-Error` and `Nats-Service-Error-Code` headers, so clients that don't use this library recognize them. The code is the first integer among the error's `code`, `statusCode` and `status`, and 500 otherwise.
+- **Statistics** count a request once its handler settles. When an exact and a wildcard pattern both match, the exact handler runs, but NATS may count the request under either endpoint.
+- **A refused subscription** stops the whole service on that replica and is logged as an error. Allow the application to subscribe to `$SRV.>` as well as its command subjects.
+
 ## JetStream mode
 
 JetStream mode stores the command in a stream before delivery, so it survives a server restart. The reply still travels over Core NATS.

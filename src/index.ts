@@ -31,6 +31,7 @@ export type {
   OrderedEventOverrides,
   ProvisioningOptions,
   RpcConfig,
+  RpcServiceOptions,
   ScheduleRecordOptions,
   StreamConfigOverrides,
   StreamConsumerOverrides,

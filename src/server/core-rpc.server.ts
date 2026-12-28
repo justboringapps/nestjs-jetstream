@@ -1,12 +1,18 @@
 import { Logger } from '@nestjs/common';
 
-import { headers as natsHeaders, type Msg, type Subscription } from '@nats-io/transport-node';
+import type { Service, ServiceMsg } from '@nats-io/services';
+import {
+  headers as natsHeaders,
+  type Msg,
+  type NatsConnection,
+  type Subscription,
+} from '@nats-io/transport-node';
 
 import { ConnectionProvider } from '../connection';
 import { RpcContext } from '../context';
 import { EventBus } from '../hooks';
 import { MessageKind, StreamKind, TransportEvent } from '../interfaces';
-import type { Codec, JetstreamModuleOptions } from '../interfaces';
+import type { Codec, JetstreamModuleOptions, RpcServiceOptions } from '../interfaces';
 import { JetstreamHeader } from '../jetstream.constants';
 import {
   ConsumeKind,
@@ -21,6 +27,7 @@ import { createHandlerReporter } from './routing/handler-reporter';
 import { InFlightTracker } from './routing/in-flight-tracker';
 import { PatternRegistry } from './routing/pattern-registry';
 import type { HandlerReporter } from './routing/routing.types';
+import { addRpcEndpoints, describeServiceError, startRpcService } from './rpc-service';
 
 /**
  * Handles RPC via NATS Core request/reply pattern.
@@ -28,15 +35,22 @@ import type { HandlerReporter } from './routing/routing.types';
  * Subscribes to `{service}.cmd.>` with a queue group for load balancing.
  * Each request is processed and replied to directly via `msg.respond()`.
  *
+ * With `rpc.service` set, each handler is an endpoint of a NATS service instead,
+ * on the same subjects and in the same queue group, so replicas with and without
+ * it share requests during a rollout.
+ *
  * The default RPC mode: lowest latency, since the request never reaches a stream.
  */
 export class CoreRpcServer {
   private readonly logger = new Logger('Jetstream:CoreRpc');
   private subscription: Subscription | null = null;
+  private service: Service | null = null;
   private readonly inFlight = new InFlightTracker();
 
   private readonly otel: ResolvedOtelOptions;
   private readonly serviceName: string;
+  private readonly discoveryName: string;
+  private readonly serviceOptions: RpcServiceOptions | null;
   private readonly serverEndpoint: ServerEndpoint | null;
   private readonly reportHandlerCompleted: HandlerReporter;
 
@@ -53,6 +67,8 @@ export class CoreRpcServer {
     this.otel = derived.otel;
     this.serviceName = derived.serviceName;
     this.serverEndpoint = derived.serverEndpoint;
+    this.discoveryName = options.name;
+    this.serviceOptions = options.rpc?.mode === 'core' ? (options.rpc.service ?? null) : null;
     this.reportHandlerCompleted = createHandlerReporter(
       eventBus,
       patternRegistry,
@@ -63,13 +79,20 @@ export class CoreRpcServer {
   /** Start listening for RPC requests on the command subject. */
   public async start(): Promise<void> {
     const nc = await this.connection.getConnection();
-    const subject = this.names
-      ? this.names.filterSubject(StreamKind.Command)
-      : `${this.serviceName}.cmd.>`;
     const queue = `${this.serviceName}_cmd_queue`;
 
     // A second start replaces the subscription instead of answering every request twice.
     this.stop();
+
+    if (this.serviceOptions) {
+      await this.startService(nc, this.serviceOptions, queue);
+      return;
+    }
+
+    const subject = this.names
+      ? this.names.filterSubject(StreamKind.Command)
+      : `${this.serviceName}.cmd.>`;
+
     this.subscription = nc.subscribe(subject, {
       queue,
       callback: (err, msg) => {
@@ -95,6 +118,12 @@ export class CoreRpcServer {
       this.subscription.unsubscribe();
       this.subscription = null;
     }
+
+    if (this.service) {
+      // Endpoints drain, so the connection has to outlive this.
+      this.inFlight.track(this.service.stop());
+      this.service = null;
+    }
   }
 
   /** Resolve once every request already received has been answered. */
@@ -102,8 +131,49 @@ export class CoreRpcServer {
     await this.inFlight.whenIdle();
   }
 
-  /** Handle an incoming Core NATS request. */
-  private async handleRequest(msg: Msg): Promise<void> {
+  /** Expose every handler as an endpoint of a NATS service. */
+  private async startService(
+    nc: NatsConnection,
+    config: RpcServiceOptions,
+    queue: string,
+  ): Promise<void> {
+    const service = await startRpcService(nc, { name: this.discoveryName, config, queue });
+
+    // Kept before the endpoints are added, so a failure there is still torn down.
+    this.service = service;
+
+    // One refused subscription stops the whole service, not only its own endpoint.
+    void service.stopped.then((err) => {
+      if (err && this.service === service) this.logger.error('NATS service stopped:', err);
+    });
+
+    const endpoints = this.patternRegistry.getCommandPatterns().map((pattern) => ({
+      pattern,
+      subject: this.names
+        ? this.names.subject(StreamKind.Command, pattern)
+        : `${this.serviceName}.cmd.${pattern}`,
+    }));
+
+    addRpcEndpoints(service, endpoints, async (msg) => {
+      const handled = this.handleRequest(msg, msg);
+
+      this.inFlight.track(handled);
+      await handled;
+    });
+
+    const { name, version, id } = service.info();
+
+    this.logger.log(
+      `NATS service listening: ${name} ${version} (id: ${id}, endpoints: ${endpoints.length}, queue: ${queue})`,
+    );
+  }
+
+  /**
+   * Handle an incoming Core NATS request.
+   *
+   * @param endpoint The same message when a service endpoint received it, so errors count in its statistics.
+   */
+  private async handleRequest(msg: Msg, endpoint?: ServiceMsg): Promise<void> {
     if (!msg.reply) {
       this.logger.warn(`Ignoring fire-and-forget message on RPC subject: ${msg.subject}`);
       return;
@@ -113,7 +183,7 @@ export class CoreRpcServer {
 
     if (!handler) {
       this.logger.warn(`No handler for Core RPC: ${msg.subject}`);
-      this.respondWithError(msg, new Error(`No handler for subject: ${msg.subject}`));
+      this.respondWithError(msg, new Error(`No handler for subject: ${msg.subject}`), endpoint);
       return;
     }
 
@@ -130,7 +200,7 @@ export class CoreRpcServer {
       data = this.codec.decode(msg.data);
     } catch (err) {
       this.logger.error(`Decode error for Core RPC ${msg.subject}:`, err);
-      this.respondWithError(msg, err);
+      this.respondWithError(msg, err, endpoint);
       return;
     }
 
@@ -161,18 +231,29 @@ export class CoreRpcServer {
       this.reportHandlerCompleted(msg, startedAt, 'success');
     } catch (err) {
       this.eventBus.emit(TransportEvent.Error, toError(err), `core-rpc-handler:${msg.subject}`);
-      this.respondWithError(msg, err);
+      this.respondWithError(msg, err, endpoint);
       this.reportHandlerCompleted(msg, startedAt, 'error');
     }
   }
 
   /** Send an error response back to the caller with x-error header. */
-  private respondWithError(msg: Msg, error: unknown): void {
+  private respondWithError(msg: Msg, error: unknown, endpoint?: ServiceMsg): void {
     try {
       const hdrs = natsHeaders();
 
       hdrs.set(JetstreamHeader.Error, 'true');
-      msg.respond(this.codec.encode(serializeError(error)), { headers: hdrs });
+
+      const payload = serializeError(error);
+      const data = this.codec.encode(payload);
+
+      if (endpoint) {
+        const { code, description } = describeServiceError(payload);
+
+        endpoint.respondError(code, description, data, { headers: hdrs });
+        return;
+      }
+
+      msg.respond(data, { headers: hdrs });
     } catch {
       this.logger.error('Failed to encode error response');
     }

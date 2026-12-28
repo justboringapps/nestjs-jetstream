@@ -349,6 +349,9 @@ A discriminated union on `mode`. Pick by whether commands must survive handler d
 // Core mode (default) -- NATS native request/reply
 rpc: { mode: 'core', timeout: 10_000 }
 
+// Core mode as a NATS service -- adds discovery, ping and statistics
+rpc: { mode: 'core', service: { version: '1.4.0' } }
+
 // JetStream mode -- commands persisted in a stream
 rpc: {
   mode: 'jetstream',
@@ -357,6 +360,17 @@ rpc: {
   consumer: { max_deliver: 3 },            // consumer overrides
 }
 ```
+
+The `service` option of the `'core'` variant takes:
+
+| Option        | Type                     | Default          | Description                                                |
+| ------------- | ------------------------ | ---------------- | ---------------------------------------------------------- |
+| `version`     | `string`                 | required         | Semantic version of the service.                           |
+| `name`        | `string`                 | `forRoot()` name | Name it is discovered under: letters, digits, `-` and `_`. |
+| `description` | `string`                 | none             | Summary shown by discovery tools.                          |
+| `metadata`    | `Record<string, string>` | none             | Labels shown by discovery tools.                           |
+
+See [Discovery and statistics](/docs/patterns/rpc#discovery-and-statistics).
 
 The `'jetstream'` variant is `StreamConsumerOverrides` plus `mode` and `timeout`, so `stream`, `consumer`, `consume`, `concurrency`, `ackExtension`, `management` and `subjectPrefix` all mean what they mean elsewhere. `retry` is absent: a command is delivered once.
 
