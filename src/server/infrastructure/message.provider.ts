@@ -42,6 +42,23 @@ import { minimalSubjectFilters } from './subject-utils';
  */
 export const POSITION_REFRESH_MS = 10_000;
 
+/**
+ * Detect a "not found" error from `js.consumers.get()`.
+ *
+ * Unlike JetStream Manager calls (which throw `JetStreamApiError`),
+ * the JetStream client's `consumers.get()` throws a plain `Error`
+ * with the error code embedded in the message text.
+ */
+const isNotFound = (err: unknown, what: 'consumer' | 'stream', code: NatsErrorCode): boolean =>
+  err instanceof Error &&
+  (err.message.includes(`${what} not found`) || err.message.includes(String(code)));
+
+const isConsumerNotFound = (err: unknown): boolean =>
+  isNotFound(err, 'consumer', NatsErrorCode.ConsumerNotFound);
+
+const isStreamNotFound = (err: unknown): boolean =>
+  isNotFound(err, 'stream', NatsErrorCode.StreamNotFound);
+
 /** First restart delay of a self-healing consumer flow; it doubles per failure. */
 export const SELF_HEAL_BASE_DELAY_MS = 100;
 
@@ -246,7 +263,7 @@ export class MessageProvider {
     try {
       consumer = await js.consumers.get(info.stream_name, info.name);
     } catch (err) {
-      if (this.isConsumerNotFound(err) && this.consumerRecoveryFn) {
+      if ((isConsumerNotFound(err) || isStreamNotFound(err)) && this.consumerRecoveryFn) {
         this.logger.warn(`Consumer ${info.name} not found, recreating...`);
         const recovered = await this.consumerRecoveryFn(kind, info);
 
@@ -313,22 +330,6 @@ export class MessageProvider {
     return refresh;
   }
 
-  /**
-   * Detect "consumer not found" errors from `js.consumers.get()`.
-   *
-   * Unlike JetStream Manager calls (which throw `JetStreamApiError`),
-   * the JetStream client's `consumers.get()` throws a plain `Error`
-   * with the error code embedded in the message text.
-   */
-  private isConsumerNotFound(err: unknown): boolean {
-    if (!(err instanceof Error)) return false;
-
-    return (
-      err.message.includes('consumer not found') ||
-      err.message.includes(String(NatsErrorCode.ConsumerNotFound))
-    );
-  }
-
   /** Get the target subject for a consumer kind. */
   private getTargetSubject(key: ConsumerKey): Subject<JsMsg> {
     if (queueOf(key) !== null) return this.queueSubject(key);
@@ -363,7 +364,7 @@ export class MessageProvider {
     return messages$;
   }
 
-  /** Monitor heartbeats and restart the consumer iterator on prolonged silence. */
+  /** Restart the consumer iterator on prolonged silence, or once its consumer is gone. */
   private monitorConsumerHealth(messages: ConsumerMessages, name: string): void {
     void (async (): Promise<void> => {
       for await (const status of messages.status()) {
@@ -372,6 +373,14 @@ export class MessageProvider {
         // A second miss in a row indicates a stale consumer.
         if (status.type === 'heartbeats_missed' && status.count >= 2) {
           this.logger.warn(`Consumer ${name}: ${status.count} heartbeats missed, restarting`);
+          messages.stop();
+          break;
+        }
+
+        // After a reconnect nats.js checks the consumer without counting heartbeats,
+        // and keeps asking for a missing one instead of ending the iterator.
+        if (status.type === 'stream_not_found' || status.type === 'consumer_not_found') {
+          this.logger.warn(`Consumer ${name}: ${status.type.replaceAll('_', ' ')}, restarting`);
           messages.stop();
           break;
         }

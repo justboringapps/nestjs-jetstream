@@ -2,7 +2,7 @@ import { Controller, INestApplication } from '@nestjs/common';
 import { ClientProxy, EventPattern, Payload } from '@nestjs/microservices';
 import { TestingModule } from '@nestjs/testing';
 
-import { jetstreamManager, type JetStreamManager } from '@nats-io/jetstream';
+import { jetstreamManager, StorageType, type JetStreamManager } from '@nats-io/jetstream';
 import type { NatsConnection } from '@nats-io/transport-node';
 
 import { firstValueFrom } from 'rxjs';
@@ -17,7 +17,14 @@ import {
   uniqueServiceName,
   waitForCondition,
 } from './helpers';
-import { startNatsContainer } from './nats-container';
+import {
+  restartNatsContainer,
+  startNatsContainer,
+  startNatsContainerWithFixedPort,
+} from './nats-container';
+
+// Fixed so the server comes back on the same port after a restart
+const STREAM_RECOVERY_PORT = 14_224;
 
 @Controller()
 class SelfHealingController {
@@ -304,5 +311,79 @@ describe('Self-Healing Consumer Flow', () => {
       expect(getPhases()).toContain('before-delete');
       expect(getPhases()).toContain('after-delete');
     }, 60_000);
+  });
+
+  describe('stream recovery', () => {
+    let container: StartedTestContainer;
+    let app: INestApplication;
+    let module: TestingModule;
+    let port: number;
+    let serviceName: string;
+
+    beforeEach(async () => {
+      serviceName = uniqueServiceName();
+      ({ container, port } = await startNatsContainerWithFixedPort(STREAM_RECOVERY_PORT));
+      ({ app, module } = await createTestApp(
+        { name: serviceName, port, events: { stream: { storage: StorageType.Memory } } },
+        [SelfHealingController],
+        [serviceName],
+      ));
+    }, 60_000);
+
+    afterEach(async () => {
+      await app.close();
+      await container.stop();
+    });
+
+    /** @returns What the handler got and the stream's storage, once publishing works again. */
+    const deliverAgain = async (): Promise<{ received: unknown[]; storage: StorageType }> => {
+      const client = module.get<ClientProxy>(getClientToken(serviceName));
+      const { received } = module.get(SelfHealingController);
+      const publish = async (): Promise<boolean> => {
+        try {
+          await firstValueFrom(client.emit('healing.check', { seq: 1 }));
+
+          return true;
+        } catch {
+          // It fails until the stream is back
+          return false;
+        }
+      };
+
+      await waitForCondition(publish, 45_000, 500);
+      await waitForCondition(() => received.length > 0, 10_000);
+
+      const nc = await createNatsConnection(port);
+
+      try {
+        const jsm = await jetstreamManager(nc);
+        const { config } = await jsm.streams.info(streamName(serviceName, StreamKind.Event));
+
+        return { received, storage: config.storage };
+      } finally {
+        await nc.drain();
+      }
+    };
+
+    it('should put back a deleted stream and go on delivering', async () => {
+      const nc = await createNatsConnection(port);
+
+      await (await jetstreamManager(nc)).streams.delete(streamName(serviceName, StreamKind.Event));
+      await nc.drain();
+
+      expect(await deliverAgain()).toEqual({
+        received: [{ seq: 1 }],
+        storage: StorageType.Memory,
+      });
+    }, 90_000);
+
+    it('should put back a memory stream the server lost on a restart', async () => {
+      await restartNatsContainer(container);
+
+      expect(await deliverAgain()).toEqual({
+        received: [{ seq: 1 }],
+        storage: StorageType.Memory,
+      });
+    }, 90_000);
   });
 });

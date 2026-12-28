@@ -262,6 +262,20 @@ describe(ConsumerProvider, () => {
         expect(mockJsm.consumers.add).toHaveBeenCalledOnce();
         expect(mockJsm.consumers.update).not.toHaveBeenCalled();
       });
+
+      it('should put back its stream first', async () => {
+        mockJsm.consumers.info.mockRejectedValue(
+          new JetStreamApiError({ err_code: 10014, code: 404, description: 'consumer not found' }),
+        );
+        mockJsm.consumers.add.mockResolvedValue(createMock<ConsumerInfo>());
+
+        const jsm = await connection.getJetStreamManager();
+
+        await sut.recoverConsumer(jsm, StreamKind.Event);
+
+        expect(streamProvider.recoverStream).toHaveBeenCalledExactlyOnceWith(jsm, StreamKind.Event);
+        expect(streamProvider.recoverStream).toHaveBeenCalledBefore(mockJsm.consumers.add);
+      });
     });
 
     describe('when consumer created by another pod during recovery', () => {

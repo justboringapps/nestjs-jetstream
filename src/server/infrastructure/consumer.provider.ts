@@ -241,6 +241,7 @@ export class ConsumerProvider {
    * cannot overwrite a newer pod's config during rolling updates. If a migration
    * backup stream exists, throws so the retry loop backs off until migration completes;
    * creating a consumer mid-migration would eat workqueue messages being restored.
+   * A stream that disappeared too is put back first.
    *
    * @param lastKnown - The consumer as last read before it vanished; a recreated
    *   broadcast durable resumes after its ack floor instead of replaying history.
@@ -281,6 +282,7 @@ export class ConsumerProvider {
 
       // The migration backup stream acts as a lock held by the migrating pod
       await this.assertNoMigrationInProgress(jsm, stream);
+      await this.streamProvider.recoverStream(jsm, kindOf(kind));
 
       const resumed = {
         ...target,
