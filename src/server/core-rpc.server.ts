@@ -161,6 +161,9 @@ export class CoreRpcServer {
       await handled;
     });
 
+    // Otherwise a request sent right after the start can reach NATS before the endpoints do.
+    await nc.flush();
+
     const { name, version, id } = service.info();
 
     this.logger.log(
