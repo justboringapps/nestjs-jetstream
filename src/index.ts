@@ -102,6 +102,7 @@ export {
   buildSubject,
   buildBroadcastSubject,
   consumerName,
+  eventQueueConsumerName,
   internalName,
   getClientToken,
   isCoreRpcMode,
