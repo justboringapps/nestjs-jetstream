@@ -133,6 +133,7 @@ describe(ConsumerProvider, () => {
       getStreamName: vi.fn().mockReturnValue('test-stream'),
     });
     patternRegistry = createMock<PatternRegistry>();
+    patternRegistry.getEventConsumers.mockReturnValue([StreamKind.Event]);
     mockBinder = createMock<InfrastructureBinder>();
 
     sut = makeSut();

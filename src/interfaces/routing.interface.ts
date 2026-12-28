@@ -20,6 +20,8 @@ export interface RegisteredHandler {
   isScheduled: boolean;
   /** The schedule the handler declares; absent for a dynamic-only handler. */
   schedule?: RecurringScheduleSpec;
+  /** The named event queue this handler consumes from; absent for the shared consumer. */
+  queue?: string | undefined;
   /** User-defined metadata from `@EventPattern`/`@MessagePattern` extras. */
   meta?: Record<string, unknown>;
 }
@@ -53,6 +55,8 @@ export interface KindProcessingConfig {
 
 export interface EventProcessingConfig {
   events?: KindProcessingConfig;
+  /** Settings of the event queues that have any; the others use `events`. */
+  queues?: Record<string, KindProcessingConfig>;
   broadcast?: KindProcessingConfig;
   schedule?: KindProcessingConfig;
 }
@@ -62,6 +66,7 @@ export interface DeadLetterConfig {
   /**
    * Map of stream name -> max_deliver value.
    * Used to detect when a message from a given stream has exhausted all delivery attempts.
+   * An event queue has an entry of its own, see `maxDeliverOf`.
    */
   maxDeliverByStream: Map<string, number>;
   /**

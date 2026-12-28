@@ -186,6 +186,28 @@ export interface StreamConsumerOverrides {
 }
 
 /**
+ * Settings of one event queue. Anything left out comes from the `events` block;
+ * `consumer` merges field by field.
+ */
+export type EventQueueOptions = Pick<
+  StreamConsumerOverrides,
+  'consumer' | 'consume' | 'concurrency' | 'ackExtension' | 'retry'
+>;
+
+/** Workqueue event stream, its consumer, and the queues that get a consumer of their own. */
+export interface EventStreamOverrides extends StreamConsumerOverrides {
+  /**
+   * Settings per queue, keyed by the name handlers use in
+   * `@EventPattern('sms.send', { queue: 'sms' })`.
+   *
+   * Every queue a handler names has its own durable consumer, so a slow queue
+   * cannot hold up the others. A queue without an entry here takes the
+   * `events` settings.
+   */
+  queues?: Record<string, EventQueueOptions>;
+}
+
+/**
  * Ordered-consumer options a user may set.
  *
  * `filter_subjects` is owned by the transport, which builds it from the
@@ -351,7 +373,7 @@ export interface JetstreamModuleOptions {
   publisherOnly?: boolean;
 
   /** Workqueue event stream/consumer overrides. */
-  events?: StreamConsumerOverrides;
+  events?: EventStreamOverrides;
 
   /** Broadcast event stream/consumer overrides. */
   broadcast?: StreamConsumerOverrides;

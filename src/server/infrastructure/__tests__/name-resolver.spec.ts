@@ -9,6 +9,7 @@ import {
   dlqStreamName,
   streamName,
 } from '../../../jetstream.constants';
+import { eventQueueKey } from '../consumer-key';
 import { NameResolver } from '../name-resolver';
 
 const base: JetstreamModuleOptions = { name: 'orders', servers: ['nats://localhost:4222'] };
@@ -56,6 +57,24 @@ describe(NameResolver, () => {
 
     it('hasCustomPrefix() is false', () => {
       expect(sut.hasCustomPrefix(StreamKind.Event)).toBe(false);
+    });
+  });
+
+  describe('event queues', () => {
+    const sut = new NameResolver(base);
+
+    it('should name a queue consumer after its queue', () => {
+      expect(sut.consumerName(eventQueueKey('sms'))).toBe('orders__microservice_ev-sms-consumer');
+    });
+
+    it.each([
+      ['orders__microservice_ev-consumer', true],
+      ['orders__microservice_ev-sms-consumer', true],
+      ['orders__microservice_cmd-consumer', false],
+      ['billing__microservice_ev-sms-consumer', false],
+      ['someone-elses', false],
+    ])('should tell whether %s is an event consumer of this service: %s', (name, expected) => {
+      expect(sut.isEventConsumerName(name)).toBe(expected);
     });
   });
 

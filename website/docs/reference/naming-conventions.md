@@ -31,14 +31,15 @@ JetstreamModule.forRoot({
 
 Everything below is written against `{internal}`, the internal name: `orders` becomes `orders__microservice`.
 
-| Kind                                                      | Subject                        | Stream                      | Consumer                        |
-| --------------------------------------------------------- | ------------------------------ | --------------------------- | ------------------------------- |
-| Event                                                     | `{internal}.ev.{pattern}`      | `{internal}_ev-stream`      | `{internal}_ev-consumer`        |
-| Command                                                   | `{internal}.cmd.{pattern}`     | `{internal}_cmd-stream`     | `{internal}_cmd-consumer`       |
-| Ordered                                                   | `{internal}.ordered.{pattern}` | `{internal}_ordered-stream` | Ephemeral, no durable name      |
-| Broadcast                                                 | `broadcast.{pattern}`          | `broadcast-stream`, shared  | `{internal}_broadcast-consumer` |
-| [Schedule](/docs/guides/recurring-schedules)              | `{internal}.sched.{pattern}`   | `{internal}_sched-stream`   | `{internal}_sched-consumer`     |
-| [DLQ](/docs/guides/dead-letter-queue#built-in-dlq-stream) | `{internal}_dlq-stream`        | `{internal}_dlq-stream`     | Yours to create                 |
+| Kind                                                      | Subject                        | Stream                      | Consumer                         |
+| --------------------------------------------------------- | ------------------------------ | --------------------------- | -------------------------------- |
+| Event                                                     | `{internal}.ev.{pattern}`      | `{internal}_ev-stream`      | `{internal}_ev-consumer`         |
+| Event, in a [queue](/docs/patterns/events#queues)         | `{internal}.ev.{pattern}`      | `{internal}_ev-stream`      | `{internal}_ev-{queue}-consumer` |
+| Command                                                   | `{internal}.cmd.{pattern}`     | `{internal}_cmd-stream`     | `{internal}_cmd-consumer`        |
+| Ordered                                                   | `{internal}.ordered.{pattern}` | `{internal}_ordered-stream` | Ephemeral, no durable name       |
+| Broadcast                                                 | `broadcast.{pattern}`          | `broadcast-stream`, shared  | `{internal}_broadcast-consumer`  |
+| [Schedule](/docs/guides/recurring-schedules)              | `{internal}.sched.{pattern}`   | `{internal}_sched-stream`   | `{internal}_sched-consumer`      |
+| [DLQ](/docs/guides/dead-letter-queue#built-in-dlq-stream) | `{internal}_dlq-stream`        | `{internal}_dlq-stream`     | Yours to create                  |
 
 A service called `orders` handling `order.created` ends up consuming `orders__microservice.ev.order.created` from `orders__microservice_ev-stream` through `orders__microservice_ev-consumer`.
 

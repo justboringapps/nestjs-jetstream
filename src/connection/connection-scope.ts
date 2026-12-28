@@ -5,6 +5,7 @@ import type { ConsumeOptions, ConsumerInfo } from '@nats-io/jetstream';
 import { StreamKind } from '../interfaces';
 import type {
   Codec,
+  ConsumerKey,
   DeadLetterConfig,
   EventProcessingConfig,
   ResolvedConnectionOptions,
@@ -26,6 +27,7 @@ import {
   StreamProvider,
   type ConsumerRecoveryFn,
 } from '../server';
+import { eventQueueKey, kindOf } from '../server/infrastructure/consumer-key';
 import { isDlqEnabled } from '../server/infrastructure/dlq-options';
 import { InfrastructureBinder } from '../server/infrastructure/infrastructure-binder';
 import { NameResolver } from '../server/infrastructure/name-resolver';
@@ -39,10 +41,15 @@ import type {
 
 const buildConsumeOptions = (
   options: ResolvedConnectionOptions,
-): Map<StreamKind, Partial<ConsumeOptions>> => {
-  const map = new Map<StreamKind, Partial<ConsumeOptions>>();
+): Map<ConsumerKey, Partial<ConsumeOptions>> => {
+  const map = new Map<ConsumerKey, Partial<ConsumeOptions>>();
 
   if (options.events?.consume) map.set(StreamKind.Event, options.events.consume);
+
+  for (const [queue, { consume }] of Object.entries(options.events?.queues ?? {})) {
+    if (consume) map.set(eventQueueKey(queue), consume);
+  }
+
   if (options.broadcast?.consume) map.set(StreamKind.Broadcast, options.broadcast.consume);
   if (options.schedule?.consume) map.set(StreamKind.Schedule, options.schedule.consume);
   if (options.rpc?.mode === 'jetstream' && options.rpc.consume) {
@@ -58,6 +65,16 @@ const buildProcessingConfig = (options: ResolvedConnectionOptions): EventProcess
     ackExtension: options.events?.ackExtension,
     retry: options.events?.retry,
   },
+  queues: Object.fromEntries(
+    Object.entries(options.events?.queues ?? {}).map(([queue, own]) => [
+      queue,
+      {
+        concurrency: own.concurrency ?? options.events?.concurrency,
+        ackExtension: own.ackExtension ?? options.events?.ackExtension,
+        retry: own.retry ?? options.events?.retry,
+      },
+    ]),
+  ),
   broadcast: {
     concurrency: options.broadcast?.concurrency,
     ackExtension: options.broadcast?.ackExtension,
@@ -109,7 +126,7 @@ export const createConnectionScope = (
   warnIfManualWithDestructive(options, logger);
 
   const names = new NameResolver(options);
-  const ackWaitMap = new Map<StreamKind, number>();
+  const ackWaitMap = new Map<ConsumerKey, number>();
 
   if (options.publisherOnly === true) {
     return {
@@ -146,7 +163,7 @@ export const createConnectionScope = (
 
   // Recreates the consumer when self-healing hits "consumer not found".
   const consumerRecoveryFn: ConsumerRecoveryFn = async (
-    kind: StreamKind,
+    kind: ConsumerKey,
     lastKnown?: ConsumerInfo | undefined,
   ): Promise<ConsumerInfo> => {
     const info = await withSelfHealingSpan(
@@ -155,7 +172,7 @@ export const createConnectionScope = (
         serviceName: otelServiceName,
         endpoint: otelEndpoint,
         consumer: consumers.getConsumerName(kind),
-        stream: streams.getStreamName(kind),
+        stream: streams.getStreamName(kindOf(kind)),
         reason: 'consumer not found',
       },
       async () => {
@@ -167,7 +184,7 @@ export const createConnectionScope = (
 
     // Another replica may have recreated it with a different config.
     if (info.config.ack_wait) ackWaitMap.set(kind, info.config.ack_wait);
-    eventRouter.refreshMaxDeliver(info);
+    eventRouter.refreshMaxDeliver(info, kind);
 
     return info;
   };

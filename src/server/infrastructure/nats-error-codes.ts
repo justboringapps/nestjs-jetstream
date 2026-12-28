@@ -13,6 +13,9 @@ export enum NatsErrorCode {
   /** Consumer name already in use with different configuration (race condition on create). */
   ConsumerAlreadyExists = 10148,
 
+  /** Another consumer of the workqueue stream already reads some of the same subjects. */
+  ConsumerFilterNotUnique = 10100,
+
   /** Stream does not exist. */
   StreamNotFound = 10059,
 

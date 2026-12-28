@@ -8,7 +8,12 @@ import { Subscription } from 'rxjs';
 import { ConnectionProvider } from '../../connection';
 import { EventBus } from '../../hooks';
 import { StreamKind } from '../../interfaces';
-import type { Codec, JetstreamModuleOptions, RpcRouterOptions } from '../../interfaces';
+import type {
+  Codec,
+  ConsumerKey,
+  JetstreamModuleOptions,
+  RpcRouterOptions,
+} from '../../interfaces';
 import { DEFAULT_JETSTREAM_RPC_TIMEOUT, STALL_HAND_BACK_DELAY_MS } from '../../jetstream.constants';
 import {
   deriveOtelAttrs,
@@ -66,7 +71,7 @@ export class RpcRouter {
     private readonly codec: Codec,
     private readonly eventBus: EventBus,
     private readonly rpcOptions?: RpcRouterOptions | undefined,
-    private readonly ackWaitMap?: Map<StreamKind, number> | undefined,
+    private readonly ackWaitMap?: ReadonlyMap<ConsumerKey, number> | undefined,
     options?: JetstreamModuleOptions,
     private readonly finalDeliveries?: FinalDeliveries | null | undefined,
     private readonly isFinalDelivery: FinalDeliveryCheck = (): boolean => false,

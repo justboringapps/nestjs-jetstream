@@ -767,6 +767,7 @@ describe(JetstreamMetricsService, () => {
       registry.hasScheduleHandlers.mockReturnValue(kinds.schedules ?? false);
 
       registry.hasEventHandlers.mockReturnValue(kinds.events ?? false);
+      registry.getEventConsumers.mockReturnValue([StreamKind.Event]);
       registry.hasRpcHandlers.mockReturnValue(kinds.rpc ?? false);
       registry.hasBroadcastHandlers.mockReturnValue(kinds.broadcasts ?? false);
 

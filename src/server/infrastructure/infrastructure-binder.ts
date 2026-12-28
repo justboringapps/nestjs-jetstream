@@ -5,15 +5,16 @@ import type { ConsumerInfo, StreamInfo } from '@nats-io/jetstream';
 
 import { BindingErrorReason, JetstreamBindingError } from '../../errors';
 import { StreamKind } from '../../interfaces';
-import type { AckExtensionConfig, JetstreamModuleOptions } from '../../interfaces';
+import type { AckExtensionConfig, ConsumerKey, JetstreamModuleOptions } from '../../interfaces';
 import type { ProvisioningEntity } from '../../otel';
 import {
   explicitAckExtensionInterval,
   resolveAckExtension as resolveAckExtensionTiming,
 } from '../../utils/ack-extension';
 import { PatternRegistry } from '../routing';
+import { kindOf } from './consumer-key';
 import { isDlqEnabled } from './dlq-options';
-import { kindOptionsBlock, type ManagedKind } from './management';
+import { consumerOptionsBlock, kindOptionsBlock, type ManagedKind } from './management';
 import { NameResolver } from './name-resolver';
 import { isNatsError, NatsErrorCode } from './nats-error-codes';
 import { JetstreamProvisioningError } from './provisioning-error';
@@ -42,8 +43,8 @@ const isSchedulingEnabled = (options: JetstreamModuleOptions, kind: StreamKind):
 
 const resolveAckExtension = (
   options: JetstreamModuleOptions,
-  kind: StreamKind,
-): AckExtensionConfig | undefined => kindOptionsBlock(options, kind)?.ackExtension;
+  key: ConsumerKey,
+): AckExtensionConfig | undefined => consumerOptionsBlock(options, key)?.ackExtension;
 
 const filterCoversSubject = (
   filter_subject: string | undefined,
@@ -103,11 +104,11 @@ export class InfrastructureBinder {
     return info;
   }
 
-  public async bindConsumer(jsm: BinderJsm, kind: StreamKind): Promise<ConsumerInfo> {
+  public async bindConsumer(jsm: BinderJsm, kind: ConsumerKey): Promise<ConsumerInfo> {
     const info = await this.fetchConsumer(jsm, kind);
 
     this.assertHandlersCovered(info, kind);
-    this.assertScheduleHoldersNotConsumed(info, kind);
+    this.assertScheduleHoldersNotConsumed(info, kindOf(kind));
     this.warnOnUnlimitedDelivery(info, kind);
     this.warnOnShortAckWait(info, kind);
 
@@ -136,8 +137,8 @@ export class InfrastructureBinder {
     }
   }
 
-  private async fetchConsumer(jsm: BinderJsm, kind: StreamKind): Promise<ConsumerInfo> {
-    const stream = this.names.streamName(kind);
+  private async fetchConsumer(jsm: BinderJsm, kind: ConsumerKey): Promise<ConsumerInfo> {
+    const stream = this.names.streamName(kindOf(kind));
     const consumer = this.names.consumerName(kind);
 
     try {
@@ -161,7 +162,7 @@ export class InfrastructureBinder {
     }
   }
 
-  private assertHandlersCovered(info: ConsumerInfo, kind: StreamKind): void {
+  private assertHandlersCovered(info: ConsumerInfo, kind: ConsumerKey): void {
     const subjects = this.resolveHandlerSubjects(kind);
 
     if (subjects.length === 0) return;
@@ -285,7 +286,7 @@ export class InfrastructureBinder {
     }
   }
 
-  private warnOnUnlimitedDelivery(info: ConsumerInfo, kind: StreamKind): void {
+  private warnOnUnlimitedDelivery(info: ConsumerInfo, kind: ConsumerKey): void {
     if (!isDlqEnabled(this.options)) return;
 
     const maxDeliver = info.config.max_deliver;
@@ -299,7 +300,7 @@ export class InfrastructureBinder {
     }
   }
 
-  private warnOnShortAckWait(info: ConsumerInfo, kind: StreamKind): void {
+  private warnOnShortAckWait(info: ConsumerInfo, kind: ConsumerKey): void {
     const ackExtConfig = resolveAckExtension(this.options, kind);
 
     if (ackExtConfig === undefined || ackExtConfig === false) return;
@@ -322,12 +323,13 @@ export class InfrastructureBinder {
     }
   }
 
-  private resolveHandlerSubjects(kind: StreamKind): string[] {
+  private resolveHandlerSubjects(key: ConsumerKey): string[] {
+    const kind = kindOf(key);
     const patterns = this.registry.getPatternsByKind();
 
     switch (kind) {
       case StreamKind.Event:
-        return patterns.events.map((p) => this.names.subject(StreamKind.Event, p));
+        return this.registry.getEventSubjects(key);
       case StreamKind.Command:
         return patterns.commands.map((p) => this.names.subject(StreamKind.Command, p));
       case StreamKind.Broadcast:

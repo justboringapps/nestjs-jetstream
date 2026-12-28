@@ -1,6 +1,6 @@
 import type { ConsumerInfo } from '@nats-io/jetstream';
 
-import type { StreamKind } from '../../interfaces';
+import type { ConsumerKey } from '../../interfaces';
 
 /**
  * Callback to recreate a consumer when it disappears.
@@ -9,6 +9,6 @@ import type { StreamKind } from '../../interfaces';
  * @param lastKnown - The consumer as last read before it vanished, if any.
  */
 export type ConsumerRecoveryFn = (
-  kind: StreamKind,
+  kind: ConsumerKey,
   lastKnown?: ConsumerInfo | undefined,
 ) => Promise<ConsumerInfo>;
