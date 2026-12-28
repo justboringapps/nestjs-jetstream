@@ -1,7 +1,7 @@
 import type { Status } from '@nats-io/transport-node';
 
 import type { EventBus } from '../hooks';
-import type { Codec, ResolvedConnectionOptions, StreamKind } from '../interfaces';
+import type { Codec, ConsumerKey, ResolvedConnectionOptions } from '../interfaces';
 import type {
   ConsumerProvider,
   CoreRpcServer,
@@ -49,7 +49,7 @@ export interface ConnectionScope {
   readonly coreRpc: CoreRpcServer | null;
   readonly metadata: MetadataProvider | null;
   readonly strategy: JetstreamStrategy | null;
-  readonly ackWaitMap: Map<StreamKind, number>;
+  readonly ackWaitMap: Map<ConsumerKey, number>;
 }
 
 /** What a strategy needs to decide whether a handler belongs to it. */

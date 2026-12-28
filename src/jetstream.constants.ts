@@ -441,6 +441,16 @@ export const consumerName = (serviceName: string, kind: StreamKind): string => {
 };
 
 /**
+ * Build the durable consumer name of a named event queue.
+ *
+ * @param serviceName - Service name from `forRoot({ name })`.
+ * @param queue - Queue name from the handler's extras.
+ * @returns `{serviceName}__microservice_ev-{queue}-consumer`
+ */
+export const eventQueueConsumerName = (serviceName: string, queue: string): string =>
+  `${internalName(serviceName)}_${StreamKind.Event}-${queue}-consumer`;
+
+/**
  * Prefixes used in event patterns to route to specific stream types.
  * Applied by the user when emitting events (e.g. `client.emit('broadcast:config.updated', data)`).
  */

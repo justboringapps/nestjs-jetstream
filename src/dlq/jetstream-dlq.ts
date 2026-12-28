@@ -137,7 +137,7 @@ export class JetstreamDlq {
     const dryRun = options.dryRun ?? false;
     const maxRedrives = options.maxRedrives ?? DEFAULT_MAX_REDRIVES;
     const gapMs = options.perSecond ? 1_000 / options.perSecond : 0;
-    const consumers = new Map<StreamKind, ConsumerFilters>();
+    const consumers = new Map<StreamKind | 'queues', ConsumerFilters>();
     const redriven: number[] = [];
     const skipped: DlqRedriveSkip[] = [];
     const notRemoved: number[] = [];
@@ -238,7 +238,7 @@ export class JetstreamDlq {
     scope: ConnectionScope,
     record: DeadLetterRecord,
     maxRedrives: number,
-    consumers: Map<StreamKind, ConsumerFilters>,
+    consumers: Map<StreamKind | 'queues', ConsumerFilters>,
   ): Promise<DlqRedriveSkipReason | null> {
     if (record.origin === DeadLetterOrigin.Broadcast) return DlqRedriveSkipReason.Broadcast;
     if (record.origin === DeadLetterOrigin.Schedule) return DlqRedriveSkipReason.ScheduleTick;
@@ -251,11 +251,21 @@ export class JetstreamDlq {
 
     if (!consumers.has(kind)) consumers.set(kind, await this.consumerFilters(scope, kind));
 
-    const filters = consumers.get(kind);
+    const isRead = (): boolean =>
+      consumers.get(kind)?.some((f) => coversOrEquals(f, record.subject)) ?? false;
 
-    return filters?.some((f) => coversOrEquals(f, record.subject))
-      ? null
-      : DlqRedriveSkipReason.NoConsumer;
+    if (isRead()) return null;
+    if (kind !== StreamKind.Event) return DlqRedriveSkipReason.NoConsumer;
+
+    // Not the shared consumer's: the subject may belong to a queue. Read once per redrive.
+    if (!consumers.has('queues')) {
+      const shared = consumers.get(kind) ?? [];
+      const queues = (await this.queueFilters(scope)) ?? [];
+
+      consumers.set('queues', queues).set(kind, [...shared, ...queues]);
+    }
+
+    return isRead() ? null : DlqRedriveSkipReason.NoConsumer;
   }
 
   /** Read from the server, so it holds even where no handler is registered in this process. */
@@ -264,12 +274,10 @@ export class JetstreamDlq {
     kind: StreamKind,
   ): Promise<ConsumerFilters> {
     const jsm = await scope.connection.getJetStreamManager();
+    const stream = scope.names.streamName(kind);
 
     try {
-      const info = await jsm.consumers.info(
-        scope.names.streamName(kind),
-        scope.names.consumerName(kind),
-      );
+      const info = await jsm.consumers.info(stream, scope.names.consumerName(kind));
 
       return filtersOf(info.config);
     } catch (err) {
@@ -282,6 +290,22 @@ export class JetstreamDlq {
 
       throw err;
     }
+  }
+
+  /** The subjects event queues read, each through a consumer of its own. */
+  private async queueFilters({ connection, names }: ConnectionScope): Promise<ConsumerFilters> {
+    const jsm = await connection.getJetStreamManager();
+    const filters: string[] = [];
+
+    try {
+      for await (const { name, config } of jsm.consumers.list(names.streamName(StreamKind.Event))) {
+        if (names.isEventConsumerName(name)) filters.push(...filtersOf(config));
+      }
+    } catch (err) {
+      if (!isNatsError(err, NatsErrorCode.StreamNotFound)) throw err;
+    }
+
+    return filters;
   }
 
   private async *select(

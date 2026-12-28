@@ -9,6 +9,7 @@ import type {
   OrderedEventOverrides,
   ProvisioningOptions,
   RpcConfig,
+  EventStreamOverrides,
   StreamConsumerOverrides,
 } from './options.interface';
 
@@ -50,7 +51,7 @@ export interface JetstreamConnectionOptions {
   publisherOnly?: boolean;
 
   /** Workqueue event stream/consumer overrides for this connection. */
-  events?: StreamConsumerOverrides;
+  events?: EventStreamOverrides;
 
   /** Broadcast event stream/consumer overrides for this connection. */
   broadcast?: StreamConsumerOverrides;

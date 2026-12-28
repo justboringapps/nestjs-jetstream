@@ -75,10 +75,11 @@ One handler can serve a family of subjects with a NATS wildcard, `@EventPattern(
 
 You do not name consumers per handler. Each service gets one durable consumer per stream kind, derived from the `name` in `forRoot()`: `name: 'orders'` gives `orders__microservice_ev-consumer`, shared by every workqueue handler in the service. Replicas pull from that one consumer, so JetStream hands each message to a single replica. The full list of generated names is in [Naming Conventions](/docs/reference/naming-conventions).
 
-To give a subject its own consumer, move it to its own service. The second argument of `@EventPattern` is the only per-handler setting:
+To give some handlers a consumer of their own, put them in a [queue](#queues). The second argument of `@EventPattern` is the only per-handler setting:
 
 | Extra                | Effect                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
+| `queue: 'name'`      | Gives the queue's handlers their own consumer. See [Queues](#queues).                               |
 | `broadcast: true`    | Every service receives the message. See [Broadcast](/docs/patterns/broadcast).                      |
 | `ordered: true`      | Strict sequential delivery. See [Ordered Events](/docs/patterns/ordered-events).                    |
 | `schedule: { cron }` | Fires on a cron or interval. See [Recurring Schedules](/docs/guides/recurring-schedules).           |
@@ -86,6 +87,45 @@ To give a subject its own consumer, move it to its own service. The second argum
 | `connection: 'name'` | Binds the handler to a named connection. See [Multiple Connections](/docs/guides/multi-connection). |
 
 There is no `durable`, `ackWait` or `maxDeliver` extra. Those are consumer settings, set once on the module (see [Configuration](#configuration)).
+
+## Queues
+
+With one consumer, a slow or failing kind of work holds up the rest: they share `max_ack_pending`, `concurrency` and the retry curve. A queue gives its handlers a durable consumer of their own on the same stream:
+
+```typescript
+@EventPattern('sms.send', { queue: 'sms' })
+async sendSms(@Payload() data: SmsDto) {}
+
+@EventPattern('email.*', { queue: 'email' })
+async sendEmail(@Payload() data: EmailDto) {}
+
+@EventPattern('order.created') // stays on the shared consumer
+async onOrderCreated(@Payload() data: OrderCreatedDto) {}
+```
+
+The `orders` service now pulls `sms.send` through `orders__microservice_ev-sms-consumer` and `email.*` through `orders__microservice_ev-email-consumer`. Publishing does not change: `emit('sms.send', data)` needs no knowledge of queues.
+
+A queue inherits every setting from `events`. To tune one, name it under `events.queues`:
+
+```typescript
+events: {
+  concurrency: 50,
+  queues: {
+    sms: { concurrency: 2, retry: [1_000, 30_000], consumer: { max_deliver: 10 } },
+  },
+}
+```
+
+- A queue name takes letters, digits, `_` and `-`. Several handlers can share one.
+- Handlers that can match the same subject must be in the same queue, because a workqueue stream allows one consumer per subject. A clash fails at startup with `ambiguous-handler-pattern`.
+- Only plain events take a queue. Broadcast, ordered and scheduled handlers do not.
+- Each queue is reported separately by the [health indicator](/docs/guides/health-checks), as `event:sms`.
+
+:::warning Before you add the first queue
+Without queues, the shared consumer reads every event subject. Once any handler names a queue, each consumer reads only the subjects of its own handlers. A message on a subject no handler covers then waits in the stream until `max_age` instead of being terminated.
+
+Adding a queue, or moving a handler between queues, moves a subject from one consumer to another. When NATS refuses the change because the filters overlap, the transport deletes the service's own event consumers that hold the subject and creates them again. No stored message is lost, but delivery counts start over and messages being handled at that moment are delivered again, so handlers must be [idempotent](#idempotency). During a rolling deploy, replicas on the old version recreate the old consumers in the same way, so expect retries in the log until the last one stops.
+:::
 
 ## Delivery semantics
 

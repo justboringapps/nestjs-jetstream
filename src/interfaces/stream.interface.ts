@@ -14,6 +14,12 @@ export enum StreamKind {
   Schedule = 'sched',
 }
 
+/** @internal A named queue of the event stream. */
+export type EventQueueKey = `${StreamKind.Event}:${string}`;
+
+/** @internal What a durable consumer serves: a whole stream kind, or one named event queue. */
+export type ConsumerKey = StreamKind | EventQueueKey;
+
 /**
  * Subset of {@link StreamKind} used for direct subject building.
  *

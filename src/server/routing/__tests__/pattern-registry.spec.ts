@@ -17,6 +17,7 @@ const createHandler = (
     broadcast?: boolean;
     ordered?: boolean;
     meta?: Record<string, unknown>;
+    queue?: unknown;
   } = {},
 ): MessageHandler => {
   const handler = vi.fn() as MessageHandler;
@@ -28,6 +29,7 @@ const createHandler = (
   if (opts.broadcast) extras.broadcast = true;
   if (opts.ordered) extras.ordered = true;
   if (opts.meta) extras.meta = opts.meta;
+  if (opts.queue !== undefined) extras.queue = opts.queue;
 
   if (Object.keys(extras).length > 0) {
     handler.extras = extras;
@@ -683,6 +685,92 @@ describe(PatternRegistry, () => {
         // Then
         expect(sut.getMetadataEntries().size).toBe(0);
       });
+    });
+  });
+
+  describe('event queues', () => {
+    const event = (queue?: unknown): MessageHandler => createHandler({ isEvent: true, queue });
+
+    it('should list the shared consumer first, then each queue once', () => {
+      // Given handlers in two queues and one in none
+      sut.registerHandlers(
+        new Map([
+          ['sms.send', event('sms')],
+          ['email.*', event('email')],
+          ['sms.retry', event('sms')],
+          ['order.created', event()],
+        ]),
+      );
+
+      // Then
+      expect(sut.getEventConsumers()).toEqual(['ev', 'ev:email', 'ev:sms']);
+      expect(sut.getEventSubjects('ev:sms')).toEqual([
+        `${serviceName}__microservice.ev.sms.send`,
+        `${serviceName}__microservice.ev.sms.retry`,
+      ]);
+      expect(sut.getEventSubjects(StreamKind.Event)).toEqual([
+        `${serviceName}__microservice.ev.order.created`,
+      ]);
+    });
+
+    it('should leave out the shared consumer when every handler has a queue', () => {
+      sut.registerHandlers(new Map([['sms.send', event('sms')]]));
+
+      expect(sut.getEventConsumers()).toEqual(['ev:sms']);
+    });
+
+    it.each(['', 'text messages', 'a.b', 7, null])('should reject the queue name %j', (queue) => {
+      expect(() => {
+        sut.registerHandlers(new Map([['sms.send', event(queue)]]));
+      }).toThrow(expect.objectContaining({ reason: ConfigErrorReason.InvalidQueueName }));
+    });
+
+    it.each([
+      ['a broadcast handler', createHandler({ isEvent: true, broadcast: true, queue: 'sms' })],
+      ['an ordered handler', createHandler({ ordered: true, queue: 'sms' })],
+      ['a message handler', createHandler({ queue: 'sms' })],
+    ])('should reject a queue on %s', (_name, handler) => {
+      expect(() => {
+        sut.registerHandlers(new Map([['sms.send', handler]]));
+      }).toThrow(expect.objectContaining({ reason: ConfigErrorReason.ConflictingHandlerKinds }));
+    });
+
+    it('should reject queues that share subjects, and allow it within one queue', () => {
+      // Given a wildcard that covers the other pattern
+      const overlapping = (other?: string): Map<string, MessageHandler> =>
+        new Map([
+          ['sms.*', event('sms')],
+          ['sms.send', event(other)],
+        ]);
+
+      // Then
+      expect(() => {
+        sut.registerHandlers(overlapping('urgent'));
+      }).toThrow(expect.objectContaining({ reason: ConfigErrorReason.AmbiguousHandlerPattern }));
+      expect(() => {
+        sut.registerHandlers(overlapping());
+      }).toThrow(expect.objectContaining({ reason: ConfigErrorReason.AmbiguousHandlerPattern }));
+      expect(() => {
+        sut.registerHandlers(overlapping('sms'));
+      }).not.toThrow();
+    });
+
+    it('should warn about a configured queue no handler uses', () => {
+      // Given a misspelled queue in the options
+      const options: JetstreamModuleOptions = {
+        name: serviceName,
+        servers: ['nats://localhost:4222'],
+        events: { queues: { smss: { concurrency: 1 } } },
+      };
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      // When handlers register
+      new PatternRegistry(options, new NameResolver(options)).registerHandlers(
+        new Map([['sms.send', event('sms')]]),
+      );
+
+      // Then
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('smss'));
     });
   });
 

@@ -92,6 +92,9 @@ describe(InfrastructureBinder.name, () => {
     names = new NameResolver(options);
     registry = createMock<PatternRegistry>();
     registry.getPatternsByKind.mockReturnValue(emptyPatterns);
+    registry.getEventSubjects.mockImplementation(() =>
+      registry.getPatternsByKind().events.map((p) => names.subject(StreamKind.Event, p)),
+    );
     registry.getBroadcastPatterns.mockReturnValue([]);
     registry.getOrderedSubjects.mockReturnValue([]);
 

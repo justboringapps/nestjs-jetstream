@@ -34,6 +34,8 @@ export type {
   ScheduleRecordOptions,
   StreamConfigOverrides,
   StreamConsumerOverrides,
+  EventQueueOptions,
+  EventStreamOverrides,
   TargetSubjectPrefixes,
   TransportHooks,
 } from './interfaces';
@@ -99,6 +101,7 @@ export {
   buildSubject,
   buildBroadcastSubject,
   consumerName,
+  eventQueueConsumerName,
   internalName,
   getClientToken,
   isCoreRpcMode,

@@ -1,8 +1,14 @@
 import { StreamKind } from '../../interfaces';
-import type { JetstreamModuleOptions } from '../../interfaces';
-import { consumerName, dlqStreamName, streamName } from '../../jetstream.constants';
+import type { ConsumerKey, JetstreamModuleOptions } from '../../interfaces';
+import {
+  consumerName,
+  dlqStreamName,
+  eventQueueConsumerName,
+  streamName,
+} from '../../jetstream.constants';
+import { eventQueueKey, queueOf } from './consumer-key';
 import { dlqStreamOverrides } from './dlq-options';
-import { kindOptionsBlock } from './management';
+import { consumerOptionsBlock, kindOptionsBlock } from './management';
 import { SubjectResolver } from './subject-resolver';
 import type { KindSubjectPrefixes } from './subject-resolver.types';
 
@@ -27,8 +33,33 @@ export class NameResolver {
     return this.get(kind).stream;
   }
 
-  public consumerName(kind: StreamKind): string {
-    return this.get(kind).consumer;
+  public consumerName(key: ConsumerKey): string {
+    const queue = queueOf(key);
+
+    if (queue === null) return this.get(key as StreamKind).consumer;
+
+    return (
+      consumerOptionsBlock(this.options, key)?.consumer?.durable_name ??
+      eventQueueConsumerName(this.options.name, queue)
+    );
+  }
+
+  /**
+   * Whether an event consumer is this service's: configured by name, or named by
+   * convention, which also covers queues no handler uses any more.
+   */
+  public isEventConsumerName(name: string): boolean {
+    const configured = [
+      StreamKind.Event,
+      ...Object.keys(this.options.events?.queues ?? {}).map((queue) => eventQueueKey(queue)),
+    ];
+
+    if (configured.some((key) => this.consumerName(key) === name)) return true;
+
+    const conventional = consumerName(this.options.name, StreamKind.Event);
+    const prefix = conventional.slice(0, -'consumer'.length);
+
+    return name === conventional || (name.startsWith(prefix) && name.endsWith('-consumer'));
   }
 
   public dlqStreamName(): string {

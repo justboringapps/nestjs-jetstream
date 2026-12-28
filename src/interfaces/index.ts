@@ -44,12 +44,14 @@ export type {
   RpcConfig,
   StreamConfigOverrides,
   StreamConsumerOverrides,
+  EventQueueOptions,
+  EventStreamOverrides,
   TargetSubjectPrefixes,
 } from './options.interface';
 
 export { StreamKind } from './stream.interface';
 
-export type { SubjectKind } from './stream.interface';
+export type { ConsumerKey, EventQueueKey, SubjectKind } from './stream.interface';
 
 export type {
   ScheduleRecordOptions,

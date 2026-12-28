@@ -17,6 +17,7 @@ import { withDeadLetterSpan, type ResolvedOtelOptions, type ServerEndpoint } fro
 import { errorMessage, settleQuietly } from '../../utils';
 import { dlqStreamOverrides, isDlqEnabled } from '../infrastructure/dlq-options';
 import { NameResolver } from '../infrastructure/name-resolver';
+import { maxDeliverOf } from './max-deliver';
 import { PatternRegistry } from './pattern-registry';
 import type { DeadLetterSource } from './routing.types';
 
@@ -89,7 +90,7 @@ export class DeadLetterCapture {
     // ensured; optional chaining guards the brief startup window before then.
     // runtime lifecycle guard
     // oxlint-disable-next-line typescript/no-unnecessary-condition
-    const maxDeliver = this.deadLetterConfig.maxDeliverByStream?.get(msg.info.stream);
+    const maxDeliver = maxDeliverOf(this.deadLetterConfig.maxDeliverByStream ?? new Map(), msg);
 
     if (maxDeliver === undefined || maxDeliver <= 0) return false;
 

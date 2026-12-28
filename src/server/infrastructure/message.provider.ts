@@ -27,10 +27,11 @@ import {
 
 import { ConnectionProvider } from '../../connection';
 import { EventBus } from '../../hooks';
-import type { OrderedEventOverrides } from '../../interfaces';
+import type { ConsumerKey, OrderedEventOverrides } from '../../interfaces';
 import { StreamKind, TransportEvent } from '../../interfaces';
 import { errorMessage, toError } from '../../utils';
 import type { ConsumerFlowState } from './consumer-flow.types';
+import { kindOf, queueOf } from './consumer-key';
 import type { ConsumerRecoveryFn } from './message.provider.types';
 import { NatsErrorCode } from './nats-error-codes';
 import { minimalSubjectFilters } from './subject-utils';
@@ -64,7 +65,7 @@ interface FlowPosition {
 export class MessageProvider {
   private readonly logger = new Logger('Jetstream:Message');
   private readonly activeIterators = new Set<ConsumerMessages>();
-  private readonly flowStates = new Map<StreamKind, ConsumerFlowState>();
+  private readonly flowStates = new Map<ConsumerKey, ConsumerFlowState>();
   private orderedReadyResolve: (() => void) | null = null;
   private orderedReadyReject: ((err: unknown) => void) | null = null;
 
@@ -74,17 +75,23 @@ export class MessageProvider {
   private broadcastMessages$ = new Subject<JsMsg>();
   private orderedMessages$ = new Subject<JsMsg>();
   private scheduleMessages$ = new Subject<JsMsg>();
+  private readonly queueMessages = new Map<ConsumerKey, Subject<JsMsg>>();
 
   public constructor(
     private readonly connection: ConnectionProvider,
     private readonly eventBus: EventBus,
-    private readonly consumeOptionsMap: Map<StreamKind, Partial<ConsumeOptions>> = new Map(),
+    private readonly consumeOptionsMap: Map<ConsumerKey, Partial<ConsumeOptions>> = new Map(),
     private readonly consumerRecoveryFn?: ConsumerRecoveryFn | undefined,
   ) {}
 
   /** Observable stream of workqueue event messages. */
   public get events$(): Observable<JsMsg> {
     return this.eventMessages$.asObservable();
+  }
+
+  /** Observable stream of the messages one named event queue receives. */
+  public queue$(key: ConsumerKey): Observable<JsMsg> {
+    return this.queueSubject(key).asObservable();
   }
 
   /** Observable stream of RPC command messages (jetstream mode). */
@@ -113,7 +120,7 @@ export class MessageProvider {
    * Each consumer gets an independent self-healing flow.
    * Call `destroy()` to stop all consumers.
    */
-  public start(consumers: Map<StreamKind, ConsumerInfo>): void {
+  public start(consumers: Map<ConsumerKey, ConsumerInfo>): void {
     const flows: Observable<void>[] = [];
 
     for (const [kind, info] of consumers) {
@@ -199,6 +206,8 @@ export class MessageProvider {
     this.broadcastMessages$.complete();
     this.orderedMessages$.complete();
     this.scheduleMessages$.complete();
+    for (const messages$ of this.queueMessages.values()) messages$.complete();
+    this.queueMessages.clear();
 
     // Reinitialize subjects so start() can be called again after destroy()
     this.destroy$ = new Subject<void>();
@@ -210,7 +219,7 @@ export class MessageProvider {
   }
 
   /** Create a self-healing consumer flow for a specific kind. */
-  private createFlow(kind: StreamKind, info: ConsumerInfo): Observable<void> {
+  private createFlow(kind: ConsumerKey, info: ConsumerInfo): Observable<void> {
     const target$ = this.getTargetSubject(kind);
     const position: FlowPosition = { info };
 
@@ -223,7 +232,7 @@ export class MessageProvider {
 
   /** Single iteration: get consumer -> pull messages -> emit to subject. */
   private async consumeOnce(
-    kind: StreamKind,
+    kind: ConsumerKey,
     position: FlowPosition,
     target$: Subject<JsMsg>,
     onConnected: () => void,
@@ -251,7 +260,8 @@ export class MessageProvider {
     }
 
     const defaults: Partial<ConsumeOptions> = { idle_heartbeat: 5_000 };
-    const userOptions = this.consumeOptionsMap.get(kind) ?? {};
+    const userOptions =
+      this.consumeOptionsMap.get(kind) ?? this.consumeOptionsMap.get(kindOf(kind)) ?? {};
 
     // Push messages directly into the subject via a sync callback so each
     // delivery skips the async-iterator next()/{value,done} wrapper allocated
@@ -320,7 +330,11 @@ export class MessageProvider {
   }
 
   /** Get the target subject for a consumer kind. */
-  private getTargetSubject(kind: StreamKind): Subject<JsMsg> {
+  private getTargetSubject(key: ConsumerKey): Subject<JsMsg> {
+    if (queueOf(key) !== null) return this.queueSubject(key);
+
+    const kind = kindOf(key);
+
     switch (kind) {
       case StreamKind.Event:
         return this.eventMessages$;
@@ -339,6 +353,14 @@ export class MessageProvider {
         throw new Error(`Unknown stream kind: ${String(_exhaustive)}`);
       }
     }
+  }
+
+  private queueSubject(key: ConsumerKey): Subject<JsMsg> {
+    const messages$ = this.queueMessages.get(key) ?? new Subject<JsMsg>();
+
+    this.queueMessages.set(key, messages$);
+
+    return messages$;
   }
 
   /** Monitor heartbeats and restart the consumer iterator on prolonged silence. */
@@ -385,9 +407,11 @@ export class MessageProvider {
   }
 
   /** Register a flow as down until its first consume() succeeds. */
-  private trackFlow(kind: StreamKind, consumer: string | null): ConsumerFlowState {
+  private trackFlow(key: ConsumerKey, consumer: string | null): ConsumerFlowState {
+    const queue = queueOf(key);
     const state: ConsumerFlowState = {
-      kind,
+      kind: kindOf(key),
+      ...(queue === null ? {} : { queue }),
       consumer,
       active: false,
       connectedOnce: false,
@@ -396,7 +420,7 @@ export class MessageProvider {
       lastError: null,
     };
 
-    this.flowStates.set(kind, state);
+    this.flowStates.set(key, state);
 
     return state;
   }
