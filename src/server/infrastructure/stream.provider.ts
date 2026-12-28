@@ -171,6 +171,71 @@ export class StreamProvider {
   }
 
   /**
+   * Put back a stream that disappeared during runtime, for example when a server
+   * that keeps it in memory restarts. The dead-letter stream goes with it.
+   *
+   * Creates what is missing and never updates what exists, so an old pod cannot
+   * overwrite a newer pod's config during rolling updates. Manual streams are left alone.
+   */
+  public async recoverStream(
+    jsm: Awaited<ReturnType<ConnectionProvider['getJetStreamManager']>>,
+    kind: StreamKind,
+  ): Promise<void> {
+    if (resolveManagementMode(this.options, kind, 'stream') !== ManagementMode.Manual) {
+      await this.createIfMissing(jsm, kind, this.buildConfig(kind));
+    }
+
+    if (
+      isDlqEnabled(this.options) &&
+      resolveManagementMode(this.options, 'dlq', 'stream') !== ManagementMode.Manual
+    ) {
+      await this.createIfMissing(jsm, 'dlq', this.buildDlqConfig());
+    }
+  }
+
+  private async createIfMissing(
+    jsm: Awaited<ReturnType<ConnectionProvider['getJetStreamManager']>>,
+    kind: ReservationKind,
+    config: Partial<StreamConfig> & { name: string; subjects: string[] },
+  ): Promise<void> {
+    if (await this.streamExists(jsm, config.name)) return;
+
+    // A migration deletes the stream and puts it back with its messages
+    if (await this.migration.isLocked(jsm, config.name)) {
+      throw new JetstreamMigrationError(
+        MigrationErrorReason.InProgress,
+        `Stream ${config.name} is being migrated. Waiting for that to complete before recovering it.`,
+      );
+    }
+
+    this.logger.warn(`Stream ${config.name} not found, recreating it empty`);
+
+    try {
+      await runProvisioningOp(this.errorContext(kind, config), () =>
+        jsm.streams.add(config as StreamConfig),
+      );
+    } catch (err) {
+      // Another flow or pod may have created it first; use it as-is
+      if (!(await this.streamExists(jsm, config.name))) throw err;
+    }
+  }
+
+  private async streamExists(
+    jsm: Awaited<ReturnType<ConnectionProvider['getJetStreamManager']>>,
+    name: string,
+  ): Promise<boolean> {
+    try {
+      await jsm.streams.info(name);
+
+      return true;
+    } catch (err) {
+      if (isNatsError(err, NatsErrorCode.StreamNotFound)) return false;
+
+      throw err;
+    }
+  }
+
+  /**
    * On a clustered JetStream a single-replica stream goes down with its node and
    * is lost with its disk. An explicit `num_replicas: 1` is a deliberate choice.
    */
