@@ -14,6 +14,7 @@ import { ConnectionRegistry } from '../connection/connection-registry';
 import { ConfigErrorReason, JetstreamConfigError } from '../errors';
 import { EventBus } from '../hooks';
 import type {
+  ConsumerKey,
   DeadLetterInfo,
   HandlerStatus,
   JetstreamModuleOptions,
@@ -23,7 +24,6 @@ import type {
 } from '../interfaces';
 import { StreamKind, TransportEvent } from '../interfaces';
 import {
-  consumerName,
   isJetStreamRpcMode,
   JETSTREAM_CONNECTION,
   JETSTREAM_CONNECTIONS,
@@ -180,11 +180,13 @@ export class JetstreamMetricsService implements OnApplicationBootstrap, OnModule
     const targets: ConsumerPollTarget[] = [];
 
     if (registry.hasEventHandlers()) {
-      targets.push({
-        kind: StreamKind.Event,
-        stream: this.resolveStreamName(StreamKind.Event),
-        consumer: this.resolveConsumerName(StreamKind.Event),
-      });
+      for (const key of registry.getEventConsumers()) {
+        targets.push({
+          kind: StreamKind.Event,
+          stream: this.resolveStreamName(StreamKind.Event),
+          consumer: this.resolveConsumerName(key),
+        });
+      }
     }
 
     // Core RPC mode owns no JetStream stream; only JetStream RPC mode does.
@@ -221,8 +223,8 @@ export class JetstreamMetricsService implements OnApplicationBootstrap, OnModule
     return this.names ? this.names.streamName(kind) : streamName(this.options.name, kind);
   }
 
-  private resolveConsumerName(kind: StreamKind): string {
-    return this.names ? this.names.consumerName(kind) : consumerName(this.options.name, kind);
+  private resolveConsumerName(key: ConsumerKey): string {
+    return (this.names ?? new NameResolver(this.options)).consumerName(key);
   }
 
   private subscribeToEvents(): void {

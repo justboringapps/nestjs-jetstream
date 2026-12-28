@@ -27,10 +27,11 @@ import {
 
 import { ConnectionProvider } from '../../connection';
 import { EventBus } from '../../hooks';
-import type { OrderedEventOverrides } from '../../interfaces';
+import type { ConsumerKey, OrderedEventOverrides } from '../../interfaces';
 import { StreamKind, TransportEvent } from '../../interfaces';
 import { errorMessage, toError } from '../../utils';
 import type { ConsumerFlowState } from './consumer-flow.types';
+import { kindOf, queueOf } from './consumer-key';
 import type { ConsumerRecoveryFn } from './message.provider.types';
 import { NatsErrorCode } from './nats-error-codes';
 import { minimalSubjectFilters } from './subject-utils';
@@ -40,6 +41,23 @@ import { minimalSubjectFilters } from './subject-utils';
  * resumes close to where the vanished one stopped instead of replaying history.
  */
 export const POSITION_REFRESH_MS = 10_000;
+
+/**
+ * Detect a "not found" error from `js.consumers.get()`.
+ *
+ * Unlike JetStream Manager calls (which throw `JetStreamApiError`),
+ * the JetStream client's `consumers.get()` throws a plain `Error`
+ * with the error code embedded in the message text.
+ */
+const isNotFound = (err: unknown, what: 'consumer' | 'stream', code: NatsErrorCode): boolean =>
+  err instanceof Error &&
+  (err.message.includes(`${what} not found`) || err.message.includes(String(code)));
+
+const isConsumerNotFound = (err: unknown): boolean =>
+  isNotFound(err, 'consumer', NatsErrorCode.ConsumerNotFound);
+
+const isStreamNotFound = (err: unknown): boolean =>
+  isNotFound(err, 'stream', NatsErrorCode.StreamNotFound);
 
 /** First restart delay of a self-healing consumer flow; it doubles per failure. */
 export const SELF_HEAL_BASE_DELAY_MS = 100;
@@ -64,7 +82,7 @@ interface FlowPosition {
 export class MessageProvider {
   private readonly logger = new Logger('Jetstream:Message');
   private readonly activeIterators = new Set<ConsumerMessages>();
-  private readonly flowStates = new Map<StreamKind, ConsumerFlowState>();
+  private readonly flowStates = new Map<ConsumerKey, ConsumerFlowState>();
   private orderedReadyResolve: (() => void) | null = null;
   private orderedReadyReject: ((err: unknown) => void) | null = null;
 
@@ -74,17 +92,23 @@ export class MessageProvider {
   private broadcastMessages$ = new Subject<JsMsg>();
   private orderedMessages$ = new Subject<JsMsg>();
   private scheduleMessages$ = new Subject<JsMsg>();
+  private readonly queueMessages = new Map<ConsumerKey, Subject<JsMsg>>();
 
   public constructor(
     private readonly connection: ConnectionProvider,
     private readonly eventBus: EventBus,
-    private readonly consumeOptionsMap: Map<StreamKind, Partial<ConsumeOptions>> = new Map(),
+    private readonly consumeOptionsMap: Map<ConsumerKey, Partial<ConsumeOptions>> = new Map(),
     private readonly consumerRecoveryFn?: ConsumerRecoveryFn | undefined,
   ) {}
 
   /** Observable stream of workqueue event messages. */
   public get events$(): Observable<JsMsg> {
     return this.eventMessages$.asObservable();
+  }
+
+  /** Observable stream of the messages one named event queue receives. */
+  public queue$(key: ConsumerKey): Observable<JsMsg> {
+    return this.queueSubject(key).asObservable();
   }
 
   /** Observable stream of RPC command messages (jetstream mode). */
@@ -113,7 +137,7 @@ export class MessageProvider {
    * Each consumer gets an independent self-healing flow.
    * Call `destroy()` to stop all consumers.
    */
-  public start(consumers: Map<StreamKind, ConsumerInfo>): void {
+  public start(consumers: Map<ConsumerKey, ConsumerInfo>): void {
     const flows: Observable<void>[] = [];
 
     for (const [kind, info] of consumers) {
@@ -199,6 +223,8 @@ export class MessageProvider {
     this.broadcastMessages$.complete();
     this.orderedMessages$.complete();
     this.scheduleMessages$.complete();
+    for (const messages$ of this.queueMessages.values()) messages$.complete();
+    this.queueMessages.clear();
 
     // Reinitialize subjects so start() can be called again after destroy()
     this.destroy$ = new Subject<void>();
@@ -210,7 +236,7 @@ export class MessageProvider {
   }
 
   /** Create a self-healing consumer flow for a specific kind. */
-  private createFlow(kind: StreamKind, info: ConsumerInfo): Observable<void> {
+  private createFlow(kind: ConsumerKey, info: ConsumerInfo): Observable<void> {
     const target$ = this.getTargetSubject(kind);
     const position: FlowPosition = { info };
 
@@ -223,7 +249,7 @@ export class MessageProvider {
 
   /** Single iteration: get consumer -> pull messages -> emit to subject. */
   private async consumeOnce(
-    kind: StreamKind,
+    kind: ConsumerKey,
     position: FlowPosition,
     target$: Subject<JsMsg>,
     onConnected: () => void,
@@ -237,7 +263,7 @@ export class MessageProvider {
     try {
       consumer = await js.consumers.get(info.stream_name, info.name);
     } catch (err) {
-      if (this.isConsumerNotFound(err) && this.consumerRecoveryFn) {
+      if ((isConsumerNotFound(err) || isStreamNotFound(err)) && this.consumerRecoveryFn) {
         this.logger.warn(`Consumer ${info.name} not found, recreating...`);
         const recovered = await this.consumerRecoveryFn(kind, info);
 
@@ -251,7 +277,8 @@ export class MessageProvider {
     }
 
     const defaults: Partial<ConsumeOptions> = { idle_heartbeat: 5_000 };
-    const userOptions = this.consumeOptionsMap.get(kind) ?? {};
+    const userOptions =
+      this.consumeOptionsMap.get(kind) ?? this.consumeOptionsMap.get(kindOf(kind)) ?? {};
 
     // Push messages directly into the subject via a sync callback so each
     // delivery skips the async-iterator next()/{value,done} wrapper allocated
@@ -303,24 +330,12 @@ export class MessageProvider {
     return refresh;
   }
 
-  /**
-   * Detect "consumer not found" errors from `js.consumers.get()`.
-   *
-   * Unlike JetStream Manager calls (which throw `JetStreamApiError`),
-   * the JetStream client's `consumers.get()` throws a plain `Error`
-   * with the error code embedded in the message text.
-   */
-  private isConsumerNotFound(err: unknown): boolean {
-    if (!(err instanceof Error)) return false;
-
-    return (
-      err.message.includes('consumer not found') ||
-      err.message.includes(String(NatsErrorCode.ConsumerNotFound))
-    );
-  }
-
   /** Get the target subject for a consumer kind. */
-  private getTargetSubject(kind: StreamKind): Subject<JsMsg> {
+  private getTargetSubject(key: ConsumerKey): Subject<JsMsg> {
+    if (queueOf(key) !== null) return this.queueSubject(key);
+
+    const kind = kindOf(key);
+
     switch (kind) {
       case StreamKind.Event:
         return this.eventMessages$;
@@ -341,7 +356,15 @@ export class MessageProvider {
     }
   }
 
-  /** Monitor heartbeats and restart the consumer iterator on prolonged silence. */
+  private queueSubject(key: ConsumerKey): Subject<JsMsg> {
+    const messages$ = this.queueMessages.get(key) ?? new Subject<JsMsg>();
+
+    this.queueMessages.set(key, messages$);
+
+    return messages$;
+  }
+
+  /** Restart the consumer iterator on prolonged silence, or once its consumer is gone. */
   private monitorConsumerHealth(messages: ConsumerMessages, name: string): void {
     void (async (): Promise<void> => {
       for await (const status of messages.status()) {
@@ -350,6 +373,14 @@ export class MessageProvider {
         // A second miss in a row indicates a stale consumer.
         if (status.type === 'heartbeats_missed' && status.count >= 2) {
           this.logger.warn(`Consumer ${name}: ${status.count} heartbeats missed, restarting`);
+          messages.stop();
+          break;
+        }
+
+        // After a reconnect nats.js checks the consumer without counting heartbeats,
+        // and keeps asking for a missing one instead of ending the iterator.
+        if (status.type === 'stream_not_found' || status.type === 'consumer_not_found') {
+          this.logger.warn(`Consumer ${name}: ${status.type.replaceAll('_', ' ')}, restarting`);
           messages.stop();
           break;
         }
@@ -385,9 +416,11 @@ export class MessageProvider {
   }
 
   /** Register a flow as down until its first consume() succeeds. */
-  private trackFlow(kind: StreamKind, consumer: string | null): ConsumerFlowState {
+  private trackFlow(key: ConsumerKey, consumer: string | null): ConsumerFlowState {
+    const queue = queueOf(key);
     const state: ConsumerFlowState = {
-      kind,
+      kind: kindOf(key),
+      ...(queue === null ? {} : { queue }),
       consumer,
       active: false,
       connectedOnce: false,
@@ -396,7 +429,7 @@ export class MessageProvider {
       lastError: null,
     };
 
-    this.flowStates.set(kind, state);
+    this.flowStates.set(key, state);
 
     return state;
   }

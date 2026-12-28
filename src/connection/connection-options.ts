@@ -110,6 +110,9 @@ const assertDistinctClusters = (connections: ResolvedConnectionOptions[]): void 
   }
 };
 
+const SERVICE_NAME = /^[\w-]+$/u;
+const SERVICE_VERSION = /^\d+\.\d+\.\d+(?:-[\dA-Za-z.-]+)?(?:\+[\dA-Za-z.-]+)?$/u;
+
 /** 0 or NaN would park every message forever; a fraction rounds the limit up. */
 const assertValidConcurrency = (connections: readonly ResolvedConnectionOptions[]): void => {
   for (const connection of connections) {
@@ -118,6 +121,12 @@ const assertValidConcurrency = (connections: readonly ResolvedConnectionOptions[
       broadcast: connection.broadcast,
       schedule: connection.schedule,
       rpc: connection.rpc,
+      ...Object.fromEntries(
+        Object.entries(connection.events?.queues ?? {}).map(([queue, own]) => [
+          `events.queues.${queue}`,
+          own,
+        ]),
+      ),
     })) {
       const concurrency = block && 'concurrency' in block ? block.concurrency : undefined;
 
@@ -145,6 +154,32 @@ const assertValidTimeouts = (connections: readonly ResolvedConnectionOptions[]):
       throw new JetstreamConfigError(
         ConfigErrorReason.InvalidTimeout,
         `Connection "${connection.connectionName}": ${key} must be a positive number of milliseconds up to ${MAX_TIMER_DELAY_MS}; got ${timeout}.`,
+      );
+    }
+  }
+};
+
+/** NATS refuses both only once connected; a typo should fail before that. */
+const assertValidRpcServices = (connections: readonly ResolvedConnectionOptions[]): void => {
+  for (const connection of connections) {
+    const service = connection.rpc?.mode === 'core' ? connection.rpc.service : undefined;
+
+    if (service === undefined || connection.publisherOnly === true) continue;
+
+    const name = service.name ?? connection.name;
+
+    if (!SERVICE_NAME.test(name)) {
+      throw new JetstreamConfigError(
+        ConfigErrorReason.InvalidRpcService,
+        `Connection "${connection.connectionName}": a NATS service name may only hold letters, digits, - and _; ` +
+          `got "${name}". Set rpc.service.name.`,
+      );
+    }
+
+    if (!SERVICE_VERSION.test(service.version)) {
+      throw new JetstreamConfigError(
+        ConfigErrorReason.InvalidRpcService,
+        `Connection "${connection.connectionName}": rpc.service.version must be a semantic version such as 1.4.0; got "${service.version}".`,
       );
     }
   }
@@ -211,6 +246,7 @@ export const normalizeOptions = (options: JetstreamModuleOptions): NormalizedCon
   assertDistinctClusters(connections);
   assertValidConcurrency(connections);
   assertValidTimeouts(connections);
+  assertValidRpcServices(connections);
 
   return {
     connections,

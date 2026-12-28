@@ -21,6 +21,7 @@ import { ConfigErrorReason, JetstreamConfigError } from '../../errors';
 import { StreamKind } from '../../interfaces';
 import type { ResolvedConnectionOptions } from '../../interfaces';
 import { JetstreamDlqHeader, RESERVED_HEADERS } from '../../jetstream.constants';
+import { eventQueueKey } from '../../server/infrastructure/consumer-key';
 import { NameResolver } from '../../server/infrastructure/name-resolver';
 import { DeadLetterOrigin, DlqRedriveSkipReason, type DeadLetterFilter } from '../dlq.types';
 import { JetstreamDlq } from '../jetstream-dlq';
@@ -49,6 +50,7 @@ describe(JetstreamDlq, () => {
   let publish: ReturnType<typeof vi.fn>;
   let deleteConsumer: ReturnType<typeof vi.fn>;
   let consumerFilter: string[];
+  let queueConsumers: ConsumerInfo[];
 
   const deadLetter = (spec: StoredDeadLetter): JsMsg => {
     const kind = spec.kind ?? StreamKind.Event;
@@ -92,6 +94,7 @@ describe(JetstreamDlq, () => {
     names = new NameResolver(options);
     stored = [];
     consumerFilter = [names.filterSubject(StreamKind.Event)];
+    queueConsumers = [];
     publish = vi.fn().mockResolvedValue(createMock<PubAck>({ duplicate: false }));
     deleteConsumer = vi.fn().mockResolvedValue(true);
 
@@ -113,6 +116,9 @@ describe(JetstreamDlq, () => {
         info: vi.fn(async () =>
           createMock<ConsumerInfo>({ config: { filter_subjects: consumerFilter } }),
         ),
+        list: vi.fn(async function* () {
+          yield* queueConsumers;
+        }),
       },
     });
 
@@ -342,6 +348,24 @@ describe(JetstreamDlq, () => {
       ]);
       expect(publish).not.toHaveBeenCalled();
       expect(jsm.streams.deleteMessage).not.toHaveBeenCalled();
+    });
+
+    it('should send a dead letter back to an event queue', async () => {
+      // Given: the shared consumer leaves the subject to a queue
+      consumerFilter = [names.subject(StreamKind.Event, 'order.paid')];
+      stored = [deadLetter({ seq: 1 })];
+      queueConsumers = [
+        createMock<ConsumerInfo>({
+          name: names.consumerName(eventQueueKey('orders')),
+          config: { filter_subject: names.filterSubject(StreamKind.Event) },
+        }),
+      ];
+
+      // When
+      const report = await sut.redrive();
+
+      // Then
+      expect(report.redriven).toEqual([1]);
     });
 
     it('should keep a dead letter whose consumer does not exist', async () => {

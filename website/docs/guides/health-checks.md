@@ -32,7 +32,7 @@ A closed connection, a failed ping, or a ping with no answer within {{defaults.h
 
 <Since v="3.1" />
 
-A live connection does not mean messages are flowing. A consumer can be stuck in its self-healing loop while the connection answers every ping: the consumer or its stream was deleted, a stream migration on another pod holds the lock, or an [externally managed](/docs/guides/external-infrastructure) consumer is missing. The indicator reports each consume flow under `consumers`, keyed by kind (`event`, `command`, `broadcast`, `ordered`, `schedule`):
+A live connection does not mean messages are flowing. A consumer can be stuck in its self-healing loop while the connection answers every ping: a stream migration on another pod holds the lock, the server refuses to recreate a deleted stream or consumer, or an [externally managed](/docs/guides/external-infrastructure) one is missing. The indicator reports each consume flow under `consumers`, keyed by kind (`event`, `command`, `broadcast`, `ordered`, `schedule`), with [event queues](/docs/patterns/events#queues) under `event:{queue}`:
 
 ```json
 {

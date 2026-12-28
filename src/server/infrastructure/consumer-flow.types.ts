@@ -3,6 +3,8 @@ import type { StreamKind } from '../../interfaces';
 /** What one self-healing consume flow is doing right now. */
 export interface ConsumerFlowState {
   kind: StreamKind;
+  /** The named event queue it serves; absent for the consumer of a whole kind. */
+  queue?: string;
   /** Durable consumer name; `null` for the ephemeral ordered consumer. */
   consumer: string | null;
   /** Whether `consume()` succeeded and the iterator is still open. */

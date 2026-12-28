@@ -3,11 +3,13 @@ import type { ConsumerConfig } from '@nats-io/jetstream';
 import { ManagementMode, StreamKind } from '../../interfaces';
 import type {
   AckExtensionConfig,
+  ConsumerKey,
   EntityManagement,
   JetstreamModuleOptions,
   StreamConfigOverrides,
 } from '../../interfaces';
 import { isJetStreamRpcMode } from '../../jetstream.constants';
+import { kindOf, queueOf } from './consumer-key';
 import { dlqOptions } from './dlq-options';
 
 /** Entity slot within a kind. */
@@ -53,6 +55,23 @@ export const kindOptionsBlock = (
       throw new Error(`Unhandled StreamKind: ${String(_exhaustive)}`);
     }
   }
+};
+
+/** The options block of one consumer; an event queue's own settings go over the `events` ones. */
+export const consumerOptionsBlock = (
+  options: JetstreamModuleOptions,
+  key: ConsumerKey,
+): KindOptionsBlock | undefined => {
+  const block = kindOptionsBlock(options, kindOf(key));
+  const queue = queueOf(key);
+
+  if (queue === null) return block;
+
+  // The shared consumer's name must not carry over: a queue would then take its place.
+  const { name: _name, durable_name: _durable, ...shared } = block?.consumer ?? {};
+  const own = options.events?.queues?.[queue];
+
+  return { ...block, ...own, consumer: { ...shared, ...own?.consumer } };
 };
 
 const managementFor = (

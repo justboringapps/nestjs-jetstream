@@ -12,7 +12,7 @@ import {
   JetstreamConnectionError,
 } from '../errors';
 import { StreamKind } from '../interfaces';
-import type { JetstreamModuleOptions } from '../interfaces';
+import type { ConsumerKey, JetstreamModuleOptions } from '../interfaces';
 import { isCoreRpcMode, isJetStreamRpcMode } from '../jetstream.constants';
 import type { ScheduleReconciler } from '../schedule/schedule-reconciler';
 import type { Stoppable } from '../shutdown/shutdown.types';
@@ -25,6 +25,7 @@ import {
   StreamProvider,
 } from './infrastructure';
 import { EventRouter, PatternRegistry, RpcRouter } from './routing';
+import { setMaxDeliver } from './routing/max-deliver';
 
 const RETRY_BASE_DELAY_MS = 1_000;
 
@@ -57,7 +58,7 @@ export class JetstreamStrategy extends Server implements CustomTransportStrategy
     private readonly eventRouter: EventRouter,
     private readonly rpcRouter: RpcRouter,
     private readonly coreRpcServer: CoreRpcServer,
-    private readonly ackWaitMap: Map<StreamKind, number> = new Map(),
+    private readonly ackWaitMap: Map<ConsumerKey, number> = new Map(),
     private readonly metadataProvider?: MetadataProvider | undefined,
     private readonly binding?: ConnectionBinding | undefined,
     private readonly scheduleReconciler?: ScheduleReconciler | undefined,
@@ -321,7 +322,7 @@ export class JetstreamStrategy extends Server implements CustomTransportStrategy
       if (streamKinds.length > 0) {
         await this.streamProvider.ensureStreams(streamKinds);
 
-        let consumers: Map<StreamKind, ConsumerInfo> | null = null;
+        let consumers: Map<ConsumerKey, ConsumerInfo> | null = null;
 
         if (durableKinds.length > 0) {
           consumers = await this.consumerProvider.ensureConsumers(durableKinds);
@@ -391,13 +392,13 @@ export class JetstreamStrategy extends Server implements CustomTransportStrategy
   }
 
   /** Determine which streams and durable consumers are needed. */
-  private resolveRequiredKinds(): { streams: StreamKind[]; durableConsumers: StreamKind[] } {
+  private resolveRequiredKinds(): { streams: StreamKind[]; durableConsumers: ConsumerKey[] } {
     const streams: StreamKind[] = [];
-    const durableConsumers: StreamKind[] = [];
+    const durableConsumers: ConsumerKey[] = [];
 
     if (this.patternRegistry.hasEventHandlers()) {
       streams.push(StreamKind.Event);
-      durableConsumers.push(StreamKind.Event);
+      durableConsumers.push(...this.patternRegistry.getEventConsumers());
     }
 
     if (isJetStreamRpcMode(this.options.rpc) && this.patternRegistry.hasRpcHandlers()) {
@@ -440,7 +441,7 @@ export class JetstreamStrategy extends Server implements CustomTransportStrategy
   }
 
   /** Begin durable and ordered consumption; routers must already be subscribed. */
-  private async startConsumption(consumers: Map<StreamKind, ConsumerInfo> | null): Promise<void> {
+  private async startConsumption(consumers: Map<ConsumerKey, ConsumerInfo> | null): Promise<void> {
     if (consumers !== null) {
       this.messageProvider.start(consumers);
     }
@@ -456,7 +457,7 @@ export class JetstreamStrategy extends Server implements CustomTransportStrategy
     }
   }
 
-  private populateAckWaitMap(consumers: Map<StreamKind, ConsumerInfo>): void {
+  private populateAckWaitMap(consumers: Map<ConsumerKey, ConsumerInfo>): void {
     for (const [kind, info] of consumers) {
       if (info.config.ack_wait) {
         this.ackWaitMap.set(kind, info.config.ack_wait);
@@ -465,16 +466,11 @@ export class JetstreamStrategy extends Server implements CustomTransportStrategy
   }
 
   /** Build max_deliver map from actual NATS consumer configs (not options). */
-  private buildMaxDeliverMap(consumers: Map<StreamKind, ConsumerInfo>): Map<string, number> {
+  private buildMaxDeliverMap(consumers: Map<ConsumerKey, ConsumerInfo>): Map<string, number> {
     const map = new Map<string, number>();
 
-    for (const [, info] of consumers) {
-      const stream = info.stream_name;
-      const maxDeliver = info.config.max_deliver;
-
-      if (stream && maxDeliver !== undefined && maxDeliver > 0) {
-        map.set(stream, maxDeliver);
-      }
+    for (const [key, info] of consumers) {
+      setMaxDeliver(map, key, info);
     }
 
     return map;

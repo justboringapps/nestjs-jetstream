@@ -315,6 +315,23 @@ describe('normalizeOptions', () => {
     },
   );
 
+  it('should reject an invalid concurrency set on an event queue', () => {
+    // Given
+    const options: JetstreamModuleOptions = {
+      name: 'orders',
+      servers: ['nats://localhost:4222'],
+      events: { queues: { sms: { concurrency: 0 } } },
+    };
+
+    // When normalized, Then the error names the queue
+    expect(() => normalizeOptions(options)).toThrow(
+      expect.objectContaining({
+        reason: ConfigErrorReason.InvalidConcurrency,
+        message: expect.stringMatching(/events\.queues\.sms\.concurrency/),
+      }),
+    );
+  });
+
   it.each([0, -1, Number.NaN, 30 * 86_400_000])(
     'should reject rpc.timeout %s, which no timer can wait for',
     (timeout) => {
@@ -354,6 +371,40 @@ describe('normalizeOptions', () => {
       );
     },
   );
+
+  it.each([
+    [{ version: '1.0' }, /version must be a semantic version/],
+    [{ version: 'latest' }, /version must be a semantic version/],
+    [{ version: '1.0.0', name: 'orders api' }, /got "orders api"/],
+    [{ version: '1.0.0', name: 'orders.api' }, /got "orders\.api"/],
+  ])('should reject the RPC service %j', (service, message) => {
+    // Given
+    const options: JetstreamModuleOptions = {
+      name: 'orders',
+      servers: ['nats://localhost:4222'],
+      rpc: { mode: 'core', service },
+    };
+
+    // When normalized, Then it fails before connecting
+    expect(() => normalizeOptions(options)).toThrow(
+      expect.objectContaining({
+        reason: ConfigErrorReason.InvalidRpcService,
+        message: expect.stringMatching(message),
+      }),
+    );
+  });
+
+  it('should accept a valid RPC service', () => {
+    // Given
+    const options: JetstreamModuleOptions = {
+      name: 'orders',
+      servers: ['nats://localhost:4222'],
+      rpc: { mode: 'core', service: { version: '1.4.0-rc.1+build.5' } },
+    };
+
+    // When normalized, Then it passes
+    expect(() => normalizeOptions(options)).not.toThrow();
+  });
 
   it('should accept valid timeouts', () => {
     // Given

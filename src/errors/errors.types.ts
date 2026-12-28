@@ -37,6 +37,10 @@ export enum ConfigErrorReason {
   InvalidConcurrency = 'invalid-concurrency',
   /** `rpc.timeout` or `shutdownTimeout` is not a positive number of milliseconds a timer can hold. */
   InvalidTimeout = 'invalid-timeout',
+  /** `rpc.service` has a name or version the NATS services framework refuses. */
+  InvalidRpcService = 'invalid-rpc-service',
+  /** An event queue name has characters a consumer name cannot hold. */
+  InvalidQueueName = 'invalid-queue-name',
 }
 
 /** Why the NATS connection was unavailable. */
